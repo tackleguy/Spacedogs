@@ -1,11 +1,9 @@
 {
   "name": "spacedogs",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "type": "module",
-  "description": "A 2D spaceflight sandbox — KSP depth with SFS clarity. Zero-build ES modules.",
+  "description": "Spacedogs — KSP × SFS single-file browser spaceflight sim.",
   "scripts": {
-    "serve": "python3 -m http.server 8765",
-    "smoke": "node test/smoke.mjs"
+    "serve": "python3 -m http.server 8765"
   }
 }
