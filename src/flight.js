@@ -3,9 +3,10 @@ import { PARTS, SYSTEM } from './data.js';
 import { buildCraft, craftStats, fuelGroupTanks } from './rocket.js';
 import { PART_RENDER, drawChuteCanopy } from './partrender.js';
 import { flightStep, atmDensity, bodyPosAt, orbitalElements } from './physics.js';
-import { vadd, vsub, vscale, vmag, vnorm, vdot, vrot, v2, TAU, fmt, clamp, lerp } from './math.js';
+import { vadd, vsub, vscale, vmag, vnorm, vdot, vrot, v2, TAU, fmt, clamp, lerp, angNorm } from './math.js';
 import { drawBackdrop } from './builder.js';
 import { terrainElevation } from './terrain.js';
+import { pickWindSeed } from './wind.js';
 
 const WARP_LEVELS = [1, 2, 5, 20, 100, 1000, 10000, 100000];
 
@@ -27,11 +28,16 @@ export class FlightScene {
     this.game.setSceneLabel('Launch');
     if (this.game.shipState) {
       this.state = this.game.shipState;
+      // On cold restore, primaryPos and mass aggregates aren't populated yet.
+      this.state.primaryPos = bodyPosAt(this.state.primary, this.state.time, SYSTEM);
+      this._recomputeAggregates(this.state);
     } else {
       this.state = this._initialState(this.game.save.craft);
       this.game.shipState = this.state;
     }
     this.warpIdx = 0;
+    // If the restored ship is mid-flight/landed we skip the prelaunch pad tick.
+    // (prelaunch → Launch button ignites; any other status runs physics as-is.)
     this.game.camera.follow = () => {
       const sp = vmag(this.state.vel);
       const lookBoost = clamp(sp / 400, 0, 1.6) * 25 / Math.max(0.01, this.game.camera.zoom);
@@ -92,7 +98,15 @@ export class FlightScene {
       sas: 'off',                 // off | hold | prograde | retrograde | radial-out | radial-in | surface
       surfRefAng: surfAng,
       surfRefDist: primary.radius,
-      stats
+      stats,
+      windSeed: pickWindSeed(),
+      windSpd: 0, windGust: 0, windShear: 0,
+      structDamage: 0, structWarnT: 0, structBroken: false,
+      maneuvers: [],              // chain of queued burns (first is active)
+      activeBurn: null,           // { dt, prograde, radial, prevErr }
+      autosaveAccum: 0,
+      landingReport: null,        // { vSpd, hSpd, tilt, quality }
+      landingDustT: 0,
     };
     this._recomputeAggregates(state);
     return state;
@@ -261,6 +275,7 @@ export class FlightScene {
       // Ignition = full throttle. W/S adjust from there.
       s.throttle = 1.0;
       s.throttleTarget = 1.0;
+      this.game.autosaveShip('launch');
     }
     const sid = s.currentStage;
     let didSomething = false;
@@ -331,24 +346,40 @@ export class FlightScene {
       });
 
       didSomething = true;
-      // Small stage separation puff
+      // Stage separation punch — bright flash + radial puff + shake
       const puffCenter = vadd(s.pos, vscale(axisWorld, (lowerComY + s.comY) * 0.5 - s.comY));
-      for (let k = 0; k < 14; k++) {
+      // Flash sparks
+      for (let k = 0; k < 10; k++) {
         const a = Math.random() * TAU;
-        const vv = 20 + Math.random() * 30;
+        const vv = 90 + Math.random() * 60;
         s.particles.push({
           x: puffCenter.x, y: puffCenter.y,
           vx: Math.cos(a) * vv, vy: Math.sin(a) * vv,
-          life: 0.5 + Math.random() * 0.4, t: 0,
-          size: 0.4 + Math.random() * 0.6,
-          color: 'rgba(240,240,255,0.6)'
+          life: 0.2 + Math.random() * 0.15, t: 0,
+          size: 0.35 + Math.random() * 0.3,
+          color: '#ffffff'
         });
       }
+      // Main puff
+      for (let k = 0; k < 24; k++) {
+        const a = Math.random() * TAU;
+        const vv = 20 + Math.random() * 45;
+        const c = Math.random();
+        s.particles.push({
+          x: puffCenter.x, y: puffCenter.y,
+          vx: Math.cos(a) * vv, vy: Math.sin(a) * vv,
+          life: 0.6 + Math.random() * 0.6, t: 0,
+          size: 0.5 + Math.random() * 0.9,
+          color: c < 0.2 ? 'rgba(255,209,102,0.75)' : 'rgba(240,240,255,0.55)'
+        });
+      }
+      this.shake = Math.max(this.shake, 0.6);
     }
     if (didSomething) {
       this._recomputeAggregates(s);
       s.currentStage++;
       this.flash(`STAGE ${sid} ▶`, 1.0);
+      this.game.autosaveShip('stage');
     }
   }
 
@@ -414,8 +445,10 @@ export class FlightScene {
   }
 
   _postLandingTick(dt){
-    // Slowly drift time forward; parachutes finish; just compute aggregates so UI updates.
-    this._recomputeAggregates(this.state);
+    // Freeze the ship relative to the primary (moons orbit; ship must ride along).
+    const s = this.state;
+    s.primaryPos = bodyPosAt(s.primary, s.time, SYSTEM);
+    this._recomputeAggregates(s);
   }
 
   _physicsStep(dt) {
@@ -487,6 +520,9 @@ export class FlightScene {
     // ---- Heating: accumulate, dissipate, damage parts ----
     this._integrateHeat(s, dt);
 
+    // ---- Structural stress: dynP × AoA + angVel → part break ----
+    this._integrateStructure(s, dt);
+
     // Mission time
     s.missionTime += dt;
 
@@ -512,7 +548,15 @@ export class FlightScene {
       if (!s.munEntered) {
         s.munEntered = true;
         this.game.toast('Entered Mun SOI', 'good');
+        this.game.autosaveShip('Mun SOI');
       }
+    }
+
+    // Periodic autosave (every ~15s of game time while flying).
+    s.autosaveAccum = (s.autosaveAccum || 0) + dt;
+    if (s.autosaveAccum > 15) {
+      s.autosaveAccum = 0;
+      this.game.autosaveShip(null);
     }
   }
 
@@ -595,6 +639,96 @@ export class FlightScene {
     const accDemand = kP * err - kD * (s.angVel || 0);
     const tauDemand = accDemand * Math.max(1, s.momentI || 1);
     return clamp(tauDemand / Math.max(1, peakTorque), -1, 1);
+  }
+
+  _integrateStructure(s, dt) {
+    if (s.status !== 'flying') return;
+    const q = s.dynP || 0;
+    const aoa = Math.abs(s.aoa || 0);
+    const angVel = Math.abs(s.angVel || 0);
+    // Side-on air loads grow with sin²(AoA). Rotation loads grow with ω².
+    const aeroStress = q * (0.18 + 0.82 * Math.sin(aoa) * Math.sin(aoa));
+    const rotStress  = 1200 * angVel * angVel;
+    // Gust adds a little short-timescale buffeting stress, scaled by dynP.
+    const gustBuffet = Math.abs(s.windGust || 0) * q * 0.002;
+    const load = aeroStress + rotStress + gustBuffet;
+    s.structLoad = load;
+    // Weakest attached part sets the fuse.
+    let worst = null, worstMargin = Infinity;
+    for (const i of s.inst) {
+      if (i.attached === false || i.broken) continue;
+      const tol = partStressTol(i);
+      const margin = tol - load;
+      if (margin < worstMargin) { worstMargin = margin; worst = { i, tol }; }
+    }
+    s.structTol = worst ? worst.tol : 0;
+    // Damage accumulates when load exceeds weakest part's tolerance.
+    if (worst && load > worst.tol) {
+      s.structDamage += (load - worst.tol) * dt * 0.0018;
+    } else {
+      s.structDamage = Math.max(0, s.structDamage - dt * 0.08);
+    }
+    // HUD warning window opens at 78% of fuse.
+    if (worst && load > worst.tol * 0.78) {
+      s.structWarnT = Math.max(s.structWarnT || 0, 0.4);
+    }
+    s.structWarnT = Math.max(0, (s.structWarnT || 0) - dt);
+    // Shimmy: small random angular impulse when close to fuse.
+    if (worst && load > worst.tol * 0.9 && s.status === 'flying') {
+      s.angVel += (Math.random() - 0.5) * 0.35 * dt * (load / worst.tol);
+    }
+    // Break!
+    if (worst && s.structDamage > 1.0) {
+      const broken = worst.i;
+      broken.broken = true;
+      broken.attached = false;
+      s.structBroken = true;
+      s.structDamage = 0;
+      s.structWarnT = 1.2;
+      this._recomputeAggregates(s);
+      this._partBreakFX(s, broken);
+      const pn = PARTS[broken.partId];
+      this.game.toast(`${pn.short || pn.name} ripped off — structural failure`, 'bad');
+      this.shake = Math.max(this.shake, 1.5);
+      // Catastrophic: command pod snapping ends the mission.
+      if (pn.kind === 'command') {
+        s.status = 'crashed';
+        this._explosion(s.pos, 2.2);
+      }
+    }
+  }
+
+  _partBreakFX(s, brokenInst) {
+    // Spark + debris puff from where the part sat.
+    const pLocal = { x: 0, y: brokenInst.localY - (s.comY || 0) };
+    const pWorld = vadd(s.pos, vrot(pLocal, s.angle));
+    // Convert the part into a tumbling debris craft.
+    s.stageDebris.push({
+      pos: pWorld,
+      vel: vadd(s.vel, vscale({ x: Math.cos(s.angle + Math.PI/2), y: Math.sin(s.angle + Math.PI/2) }, 8 + Math.random() * 6)),
+      angle: s.angle + (Math.random() - 0.5) * 0.4,
+      angVel: 1.5 * (Math.random() - 0.5),
+      ttl: 20,
+      parts: [{ ...brokenInst, attached: true }],
+      localComY: brokenInst.localY,
+      primary: s.primary,
+      primaryPos: s.primaryPos
+    });
+    // Spark spray
+    for (let i = 0; i < 22; i++) {
+      const a = Math.random() * TAU;
+      const v = 25 + Math.random() * 70;
+      const c = Math.random();
+      const color = c < 0.3 ? '#fff1a8' : c < 0.7 ? '#ffa24a' : '#ff6d3a';
+      s.particles.push({
+        x: pWorld.x, y: pWorld.y,
+        vx: s.vel.x + Math.cos(a) * v,
+        vy: s.vel.y + Math.sin(a) * v,
+        life: 0.4 + Math.random() * 0.5, t: 0,
+        size: 0.3 + Math.random() * 0.5,
+        color
+      });
+    }
   }
 
   _integrateHeat(s, dt) {
@@ -680,31 +814,81 @@ export class FlightScene {
       s.status = 'crashed';
       s.crashed = true;
       this._explosion(bottomWorld, 1.6);
+      // Ground-impact dust ring
+      this._dustBurst(bottomWorld, upBottom, 28, 80);
       let reason = `${vDown.toFixed(0)} m/s`;
       if (badTilt) reason = `tipped ${tiltDeg.toFixed(0)}°`;
       else if (badHoriz) reason = `skid ${horizSpd.toFixed(0)} m/s`;
       this.game.toast(`Crash — ${reason}`, 'bad');
+      s.landingReport = { quality: 'crash', vSpd: vDown, hSpd: horizSpd, tilt: tiltDeg, reason };
+      this.game.autosaveShip(null);
     } else {
       s.status = 'landed';
       // Stand the pod up smoothly (snap to local up)
       s.angle = shipUpAngle;
-      this.game.toast(`Touchdown — ${vDown.toFixed(1)} m/s · tilt ${tiltDeg.toFixed(0)}°`, 'good');
+      // Touchdown quality grade
+      let quality = 'soft';
+      if (vDown > safeSpd * 0.7 || horizSpd > 3 || tiltDeg > tipLimit * 0.5) quality = 'firm';
+      if (vDown > safeSpd * 0.85 || horizSpd > 5 || tiltDeg > tipLimit * 0.75) quality = 'hard';
       const bodyId = s.primary.id;
+      const bodyName = bodyId[0].toUpperCase() + bodyId.slice(1);
+      const label = quality === 'soft' ? 'Perfect touchdown' : quality === 'firm' ? 'Touchdown' : 'Hard landing';
+      this.game.toast(`${label} on ${bodyName} — ${vDown.toFixed(1)} m/s · tilt ${tiltDeg.toFixed(0)}°`, 'good');
+      s.landingReport = { quality, vSpd: vDown, hSpd: horizSpd, tilt: tiltDeg, bodyId };
+      // Touchdown FX: dust kick proportional to speed, green flash for soft landings
+      const dustN = Math.min(40, Math.floor(6 + vDown * 2 + horizSpd));
+      this._dustBurst(bottomWorld, upBottom, dustN, 30 + vDown * 4);
+      if (quality === 'soft') this.flash('✓ SOFT TOUCHDOWN', 1.4);
       if (bodyId === 'mun') s.munLanded = true;
       if (bodyId === 'minmus') s.minmusLanded = true;
       if (bodyId === 'kerbin' && s.munEntered) s.munReturn = true;
+      this.game.autosaveShip('landing');
+    }
+  }
+
+  _dustBurst(origin, upDir, count, speed) {
+    const s = this.state;
+    const tang = { x: -upDir.y, y: upDir.x };
+    const color = s.primary.id === 'kerbin' ? 'rgba(160,130,90,0.65)'
+                : s.primary.id === 'mun'    ? 'rgba(190,190,195,0.55)'
+                :                              'rgba(180,210,200,0.55)';
+    for (let i = 0; i < count; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const sideSpeed = speed * (0.4 + Math.random() * 0.7) * side;
+      const upSpeed = Math.random() * speed * 0.35;
+      const v = vadd(vscale(tang, sideSpeed), vscale(upDir, upSpeed));
+      s.particles.push({
+        x: origin.x + (Math.random() - 0.5) * 2,
+        y: origin.y + (Math.random() - 0.5) * 2,
+        vx: v.x, vy: v.y,
+        life: 0.7 + Math.random() * 0.9, t: 0,
+        size: 0.3 + Math.random() * 0.6,
+        color
+      });
     }
   }
 
   _explosion(p, scale) {
-    // Fireball
-    for (let i = 0; i < 60; i++) {
+    // Initial flash
+    for (let i = 0; i < 12; i++) {
       const a = Math.random() * TAU;
-      const v = 20 + Math.random() * 120;
+      const v = 80 + Math.random() * 180;
+      this.state.particles.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        life: 0.18 + Math.random() * 0.15, t: 0,
+        size: scale * (1.2 + Math.random() * 1.3),
+        color: '#ffffff'
+      });
+    }
+    // Fireball
+    for (let i = 0; i < 80; i++) {
+      const a = Math.random() * TAU;
+      const v = 20 + Math.random() * 160;
       const c = Math.random();
-      const color = c < 0.15 ? '#ffffff'
-                  : c < 0.45 ? '#ffd166'
-                  : c < 0.85 ? '#ff6d3a'
+      const color = c < 0.10 ? '#ffffff'
+                  : c < 0.40 ? '#ffd166'
+                  : c < 0.80 ? '#ff6d3a'
                   :            '#601916';
       this.state.particles.push({
         x: p.x, y: p.y,
@@ -714,19 +898,31 @@ export class FlightScene {
         color
       });
     }
-    // Smoke
-    for (let i = 0; i < 24; i++) {
+    // Secondary chunks — fly farther, last longer, trail smoke
+    for (let i = 0; i < 18; i++) {
       const a = Math.random() * TAU;
-      const v = 10 + Math.random() * 40;
+      const v = 90 + Math.random() * 180;
+      this.state.particles.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        life: 1.2 + Math.random() * 1.0, t: 0,
+        size: scale * (0.35 + Math.random() * 0.5),
+        color: '#ff9a3a', chunk: true
+      });
+    }
+    // Smoke
+    for (let i = 0; i < 36; i++) {
+      const a = Math.random() * TAU;
+      const v = 10 + Math.random() * 50;
       this.state.particles.push({
         x: p.x, y: p.y,
         vx: Math.cos(a) * v, vy: Math.sin(a) * v - 12,
-        life: 1.2 + Math.random() * 1.6, t: 0,
-        size: scale * (1.0 + Math.random() * 2.0),
+        life: 1.5 + Math.random() * 1.8, t: 0,
+        size: scale * (1.1 + Math.random() * 2.2),
         color: Math.random() < 0.6 ? 'rgba(30,30,40,0.9)' : 'rgba(90,90,100,0.8)'
       });
     }
-    this.shake = Math.max(this.shake, 2.0);
+    this.shake = Math.max(this.shake, 2.5);
   }
 
   _updateParticles(dt) {
@@ -866,9 +1062,126 @@ export class FlightScene {
     if (s.dynP > 5000 && Math.abs(aoaDeg) > 30) warn.push(`AoA ${Math.round(aoaDeg)}°`);
     if (s.dynP > 12_000) warn.push('MAX Q');
     if ((s.heat || 0) > 800) warn.push(`HEAT ${((s.heat || 0) / 1000).toFixed(1)}k`);
+    if (s.structTol > 0 && s.structLoad > s.structTol * 0.78) warn.push('STRUCT');
     if (isFinite(orbit.peri) && orbit.peri > 0 && orbit.peri - s.primary.radius < 0)
       warn.push('PERI SUB-SURFACE');
     el('hud-warning').textContent = warn.join(' · ');
+
+    // Structural stress strip
+    const strip = el('hud-stress');
+    const fill = el('hud-stress-fill');
+    if (s.structTol > 0 && s.status === 'flying' && s.structLoad > s.structTol * 0.5) {
+      strip.classList.add('show');
+      fill.style.width = clamp(s.structLoad / s.structTol, 0, 1.2) * 100 + '%';
+    } else {
+      strip.classList.remove('show');
+    }
+
+    // Wind readout — visible only when meaningful
+    const windEl = el('hud-wind');
+    if (s.primary.atm && s.alt < s.primary.atm.height && Math.abs(s.windSpd || 0) > 2) {
+      const dir = s.windSpd >= 0 ? '→' : '←';
+      windEl.textContent = `Wind ${dir} ${Math.abs(s.windSpd).toFixed(0)} m/s`;
+    } else {
+      windEl.textContent = '';
+    }
+
+    // --- Next burn countdown ---
+    const burn = el('hud-burn');
+    const burnT = el('hud-burn-t');
+    const burnDv = el('hud-burn-dv');
+    const next = s.maneuvers && s.maneuvers[0];
+    if (next && isFinite(next.t0)) {
+      const timeUntil = next.t0 - s.time;
+      burn.classList.remove('hidden');
+      const dvMag = Math.hypot(next.prograde || 0, next.radial || 0);
+      if (timeUntil > 0) {
+        burnT.textContent = `T-${fmt.time(timeUntil)}`;
+        burnT.style.color = timeUntil < (next.burnTime || 0) * 0.5 ? 'var(--danger)' : 'var(--accent-2)';
+      } else {
+        burnT.textContent = `BURN ${fmt.time(-timeUntil)}`;
+        burnT.style.color = 'var(--danger)';
+      }
+      burnDv.textContent = `Δv ${fmt.dv(dvMag)}${next.burnTime ? ` · ${next.burnTime.toFixed(1)}s` : ''}`;
+    } else {
+      burn.classList.add('hidden');
+    }
+
+    // --- Landing panel ---
+    // Radar altitude: ship bottom → terrain at its longitude.
+    const bottomLocal = { x: 0, y: (s.bottomY || 0) - (s.comY || 0) };
+    const bottomWorld = vadd(s.pos, vrot(bottomLocal, s.angle));
+    const bottomVec = vsub(bottomWorld, s.primaryPos);
+    const bottomR = vmag(bottomVec);
+    const bottomAng = Math.atan2(bottomVec.y, bottomVec.x);
+    const surfR = s.primary.radius + terrainElevation(s.primary, bottomAng);
+    const radarAlt = Math.max(0, bottomR - surfR);
+    // Vertical/horizontal relative to local up.
+    const upBottom = vnorm(bottomVec);
+    const vUpBtm = vdot(s.vel, upBottom);
+    const vDown = -vUpBtm;
+    const horizSpd = Math.sqrt(Math.max(0, speed * speed - vUpBtm * vUpBtm));
+    const land = el('hud-landing');
+    // Only show when descending toward a plausible landing proximity.
+    const descending = vDown > -1 && radarAlt < 15000;
+    if (descending && s.status === 'flying') {
+      land.classList.remove('hidden');
+      el('hud-rad').textContent = fmt.dist(radarAlt);
+      const vEl = el('hud-vdown');
+      vEl.textContent = fmt.speed(vDown);
+      vEl.className = 'v ' + (vDown > 20 ? 'bad' : vDown > 10 ? 'warn' : 'ok');
+      const hEl = el('hud-hspd');
+      hEl.textContent = fmt.speed(horizSpd);
+      hEl.className = 'v ' + (horizSpd > 14 ? 'bad' : horizSpd > 6 ? 'warn' : 'ok');
+      // Tilt from local up
+      const shipUpAngle = Math.atan2(upBottom.x, -upBottom.y);
+      const tilt = angNorm(s.angle - shipUpAngle);
+      const tiltDeg = Math.abs(tilt) * 180 / Math.PI;
+      const tEl = el('hud-tilt');
+      tEl.textContent = tiltDeg.toFixed(0) + '°';
+      tEl.className = 'v ' + (tiltDeg > 20 ? 'bad' : tiltDeg > 10 ? 'warn' : 'ok');
+      // Suicide burn: height to stop with current engines.
+      // a_net = T/m - g_eff  (must be > 0 to decel).
+      const gEff = s.primary.mu / (s.r * s.r);
+      const aNet = thrustNow / Math.max(1, s.mass) - gEff;
+      const sbEl = el('hud-burn-at');
+      if (vDown > 3 && aNet > 0) {
+        const hStop = vDown * vDown / (2 * aNet);
+        const margin = radarAlt - hStop;
+        sbEl.textContent = `${fmt.dist(hStop)}  Δ${margin >= 0 ? '+' : ''}${fmt.dist(margin)}`;
+        sbEl.className = 'v ' + (margin < 50 ? 'bad' : margin < 250 ? 'warn' : 'ok');
+      } else if (vDown > 3) {
+        sbEl.textContent = 'no thrust';
+        sbEl.className = 'v bad';
+      } else {
+        sbEl.textContent = '—';
+        sbEl.className = 'v';
+      }
+      // Status cue
+      const statusEl = el('hud-land-status');
+      const hasLegs = s.inst.some(i => i.attached !== false && PARTS[i.partId].kind === 'legs');
+      const hasChute = s.inst.some(i => i.attached !== false && PARTS[i.partId].kind === 'chute' && i.chuteState === 'deployed');
+      const safeV = hasChute ? 14 : hasLegs ? 12 : 8;
+      const safeH = hasLegs ? 12 : 6;
+      if (vDown > safeV && radarAlt < 1500) {
+        statusEl.textContent = '✗ TOO FAST — BURN';
+        statusEl.className = 'land-status bad';
+      } else if (horizSpd > safeH && radarAlt < 1500) {
+        statusEl.textContent = '✗ KILL LATERAL';
+        statusEl.className = 'land-status bad';
+      } else if (tiltDeg > (hasLegs ? 22 : 10) && radarAlt < 600) {
+        statusEl.textContent = '⚠ STRAIGHTEN UP';
+        statusEl.className = 'land-status warn';
+      } else if (radarAlt < 300) {
+        statusEl.textContent = '✓ ON APPROACH';
+        statusEl.className = 'land-status ok';
+      } else {
+        statusEl.textContent = 'Descending';
+        statusEl.className = 'land-status';
+      }
+    } else {
+      land.classList.add('hidden');
+    }
   }
 
   _updateMissionFromState() {
@@ -897,11 +1210,29 @@ export class FlightScene {
     // Altitude-driven sky: dense at surface, fades into space by the karman line
     const atmHeight = this.state.primary.atm?.height || 0;
     const atmFrac = atmHeight > 0 ? clamp(1 - this.state.alt / atmHeight, 0, 1) : 0;
-    const skyR = Math.floor(8 + atmFrac * atmFrac * 42);
-    const skyG = Math.floor(12 + atmFrac * atmFrac * 95);
-    const skyB = Math.floor(28 + atmFrac * 160);
-    ctx.fillStyle = `rgb(${skyR},${skyG},${skyB})`;
+    // Per-body sky tint
+    const body = this.state.primary;
+    const baseTop = body.id === 'kerbin' ? [8, 12, 28] : [3, 4, 8];
+    const baseBot = body.id === 'kerbin' ? [60, 120, 210] : [8, 10, 20];
+    const skyTopR = Math.floor(baseTop[0] + atmFrac * atmFrac * (baseBot[0] - baseTop[0]) * 0.3);
+    const skyTopG = Math.floor(baseTop[1] + atmFrac * atmFrac * (baseBot[1] - baseTop[1]) * 0.3);
+    const skyTopB = Math.floor(baseTop[2] + atmFrac * (baseBot[2] - baseTop[2]) * 0.4);
+    const skyBotR = Math.floor(baseTop[0] + atmFrac * atmFrac * (baseBot[0] - baseTop[0]));
+    const skyBotG = Math.floor(baseTop[1] + atmFrac * atmFrac * (baseBot[1] - baseTop[1]));
+    const skyBotB = Math.floor(baseTop[2] + atmFrac * (baseBot[2] - baseTop[2]));
+    const grd = ctx.createLinearGradient(0, 0, 0, h);
+    grd.addColorStop(0, `rgb(${skyTopR},${skyTopG},${skyTopB})`);
+    grd.addColorStop(1, `rgb(${skyBotR},${skyBotG},${skyBotB})`);
+    ctx.fillStyle = grd;
     ctx.fillRect(0, 0, w, h);
+    // Horizon glow at low altitude — a warm band near the bottom of screen.
+    if (atmFrac > 0.4 && this.state.alt < atmHeight * 0.3) {
+      const glow = ctx.createLinearGradient(0, h * 0.55, 0, h);
+      glow.addColorStop(0, 'rgba(255,200,140,0)');
+      glow.addColorStop(1, `rgba(255,180,110,${0.12 * (atmFrac - 0.3)})`);
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, h * 0.55, w, h * 0.45);
+    }
     // Stars attenuate with daytime density
     if (atmFrac < 0.65) {
       ctx.globalAlpha = 1 - atmFrac;
@@ -925,6 +1256,11 @@ export class FlightScene {
     // Detailed terrain ring for the ship's current primary, if zoom is close
     const sAng = Math.atan2(this.state.pos.y - this.state.primaryPos.y, this.state.pos.x - this.state.primaryPos.x);
     drawTerrainRing(ctx, this.state.primary, this.state.primaryPos, sAng, this.game.camera.zoom, this.state);
+
+    // Cloud bands — only for bodies with atmosphere, and only at close zoom.
+    if (this.state.primary.atm) {
+      drawCloudBands(ctx, this.state.primary, this.state.primaryPos, sAng, this.game.camera.zoom, this.state.time);
+    }
 
     // Draw stage debris — actual dropped parts
     for (const d of this.state.stageDebris) {
@@ -981,6 +1317,9 @@ export class FlightScene {
 
     ctx.restore();
 
+    // Surface markers during descent — retrograde + prograde pips on screen.
+    this._drawNavMarkers(ctx, w, h, s);
+
     // Flash message overlay
     if (this.flashT > 0) {
       ctx.fillStyle = `rgba(255,209,102,${clamp(this.flashT, 0, 1)})`;
@@ -1001,9 +1340,54 @@ export class FlightScene {
 
     // Status banner
     if (s.status === 'crashed') {
-      this._banner(ctx, w, h, 'CRAFT DESTROYED', '#ff6d6d', 'Press B to return to hangar.');
+      const r = s.landingReport;
+      const sub = r ? `${r.reason || 'impact'} · ${r.vSpd.toFixed(0)} m/s · tilt ${r.tilt.toFixed(0)}°  —  press B to return to hangar.`
+                   : 'Press B to return to hangar.';
+      this._banner(ctx, w, h, 'CRAFT DESTROYED', '#ff6d6d', sub);
     } else if (s.status === 'landed') {
-      this._banner(ctx, w, h, 'TOUCHDOWN', '#77e4a1', 'Press B to recover & build next.');
+      const r = s.landingReport;
+      const grade = r?.quality === 'soft' ? 'PERFECT TOUCHDOWN'
+                  : r?.quality === 'firm' ? 'TOUCHDOWN'
+                  : r?.quality === 'hard' ? 'HARD LANDING' : 'TOUCHDOWN';
+      const color = r?.quality === 'hard' ? '#ffd166' : '#77e4a1';
+      const sub = r ? `${r.vSpd.toFixed(1)} m/s · ${r.hSpd.toFixed(1)} m/s lateral · tilt ${r.tilt.toFixed(0)}°  —  press B to recover.`
+                   : 'Press B to recover & build next.';
+      this._banner(ctx, w, h, grade, color, sub);
+    }
+  }
+
+  _drawNavMarkers(ctx, w, h, s) {
+    if (s.status !== 'flying') return;
+    const speed = vmag(s.vel);
+    if (speed < 5) return;
+    const upVec = vnorm(vsub(s.pos, s.primaryPos));
+    // Surface-relative velocity
+    let vRel = { x: s.vel.x, y: s.vel.y };
+    if (s.primary.rotPeriod) {
+      const omega = TAU / s.primary.rotPeriod;
+      const tang = { x: -upVec.y, y: upVec.x };
+      const atmVel = vscale(tang, omega * s.r);
+      vRel = vsub(s.vel, atmVel);
+    }
+    const spdSurf = vmag(vRel);
+    if (spdSurf < 3) return;
+    // Draw markers at a fixed screen-ring radius.
+    const R = Math.min(w, h) * 0.28;
+    const cx = w / 2, cy = h / 2;
+    const vDir = vscale(vRel, 1 / spdSurf);
+    const dot = (v, u) => v.x * u.x + v.y * u.y;
+    const vUp = dot(vRel, upVec);
+    const onlyLanding = (s.alt < 8000 && vUp < 0) || s.alt < 4000;
+    // Prograde marker (green circle with wings)
+    // Map world direction → screen direction: y flipped because canvas y is down
+    const progScreen = { x: vDir.x, y: vDir.y };
+    const retroScreen = { x: -vDir.x, y: -vDir.y };
+    if (onlyLanding) {
+      // Surface-retrograde: the direction to thrust for landing.
+      drawNavPip(ctx, cx + retroScreen.x * R, cy + retroScreen.y * R, '#ffd166', '×');
+      drawNavPip(ctx, cx + progScreen.x * R, cy + progScreen.y * R, '#7ad0ff', '•');
+    } else if (s.alt < (s.primary.atm?.height || 100000)) {
+      drawNavPip(ctx, cx + progScreen.x * R, cy + progScreen.y * R, '#77e4a1', '•');
     }
   }
 
@@ -1074,6 +1458,47 @@ export function drawTerrainRing(ctx, body, pos, centerAng, zoom, state) {
   }
 }
 
+// Draw layered cloud bands at a few atmospheric altitudes around the ship's longitude.
+// Each band is a thin translucent arc that slowly drifts, selling "atmosphere as place".
+export function drawCloudBands(ctx, body, pos, centerAng, zoom, time) {
+  if (!body.atm) return;
+  if (body.radius * zoom < 0.05) return;
+  const bands = [
+    { alt: 1100, thick: 260,  color: 'rgba(255,255,255,0.18)', drift: 0.00003 },
+    { alt: 2800, thick: 420,  color: 'rgba(240,245,255,0.11)', drift: -0.00002 },
+    { alt: 6800, thick: 700,  color: 'rgba(220,230,250,0.07)', drift: 0.000012 }
+  ];
+  for (const b of bands) {
+    if (b.alt > body.atm.height) continue;
+    const r = body.radius + b.alt;
+    // Only draw if the band is near enough to resolve
+    if (b.thick * zoom < 0.3 && body.radius * zoom < 10) continue;
+    const arc = clamp(0.6 / Math.max(0.02, body.radius * zoom * 0.0002), 0.04, Math.PI * 0.7);
+    const phase = time * b.drift;
+    const a0 = centerAng - arc + phase;
+    const a1 = centerAng + arc + phase;
+    ctx.fillStyle = b.color;
+    const n = 60;
+    ctx.beginPath();
+    // outer edge
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + (a1 - a0) * (i / n);
+      const ro = r + b.thick * 0.5 * (0.6 + 0.4 * Math.sin(a * 11 + b.alt));
+      const x = pos.x + Math.cos(a) * ro;
+      const y = pos.y + Math.sin(a) * ro;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    // inner edge (back)
+    for (let i = n; i >= 0; i--) {
+      const a = a0 + (a1 - a0) * (i / n);
+      const ri = r - b.thick * 0.5 * (0.7 + 0.3 * Math.cos(a * 13 + b.alt));
+      ctx.lineTo(pos.x + Math.cos(a) * ri, pos.y + Math.sin(a) * ri);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 // Draw a celestial body with surface, atmosphere glow.
 export function drawBody(ctx, body, pos, zoom) {
   ctx.save();
@@ -1107,19 +1532,91 @@ export function drawBody(ctx, body, pos, zoom) {
     ctx.globalAlpha = 1;
   }
   if (body.id === 'mun') {
+    // Dark maria + bright crater rims
     ctx.fillStyle = body.color2;
-    ctx.globalAlpha = 0.5;
-    for (let k = 0; k < 10; k++) {
+    ctx.globalAlpha = 0.55;
+    for (let k = 0; k < 12; k++) {
       const a = k * 0.63 + 1.0;
-      const r = body.radius * (0.4 + (k % 3) * 0.18);
+      const r = body.radius * (0.35 + (k % 3) * 0.2);
       ctx.beginPath();
-      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, body.radius * (0.04 + (k % 4) * 0.02), 0, Math.PI * 2);
+      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, body.radius * (0.05 + (k % 4) * 0.025), 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+    ctx.lineWidth = body.radius * 0.004;
+    for (let k = 0; k < 8; k++) {
+      const a = k * 0.85 + 0.2;
+      const r = body.radius * (0.55 + (k % 2) * 0.2);
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, body.radius * 0.06, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.globalAlpha = 1;
+  }
+  if (body.id === 'minmus') {
+    // Flat icy plains with veined rifts
+    ctx.strokeStyle = 'rgba(40,60,80,0.45)';
+    ctx.lineWidth = body.radius * 0.005;
+    for (let k = 0; k < 6; k++) {
+      const a0 = k * 1.05;
+      const r0 = body.radius * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+      for (let s = 1; s < 6; s++) {
+        const a = a0 + s * 0.18 + (s % 2) * 0.08;
+        const r = r0 - s * body.radius * 0.07;
+        ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    for (let k = 0; k < 10; k++) {
+      const a = k * 0.73 + 0.4;
+      const r = body.radius * (0.5 + (k % 3) * 0.18);
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(a) * r, Math.sin(a) * r, body.radius * 0.11, body.radius * 0.04, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawNavPip(ctx, x, y, color, glyph) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(x, y, 8, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x - 12, y); ctx.lineTo(x - 7, y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 7, y); ctx.lineTo(x + 12, y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y + 7); ctx.lineTo(x, y + 12); ctx.stroke();
+  if (glyph === '×') {
+    ctx.beginPath();
+    ctx.moveTo(x - 3.5, y - 3.5); ctx.lineTo(x + 3.5, y + 3.5);
+    ctx.moveTo(x + 3.5, y - 3.5); ctx.lineTo(x - 3.5, y + 3.5);
+    ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(x, y, 1.8, 0, TAU); ctx.fill();
   }
   ctx.restore();
 }
 
 function show(ids){ ids.forEach(id => document.getElementById(id).classList.remove('hidden')); }
 function hide(ids){ ids.forEach(id => document.getElementById(id).classList.add('hidden')); }
+
+// Per-part structural fuse (in the same "stress" units the integrator uses).
+// Rough ordering: decouplers + legs + deployed chutes snap first; pods last.
+function partStressTol(inst) {
+  const p = PARTS[inst.partId];
+  switch (p.kind) {
+    case 'tank':      return 46_000;
+    case 'srb':       return 58_000;
+    case 'engine':    return 70_000;
+    case 'command':   return 90_000;
+    case 'decoupler': return 32_000;
+    case 'chute':     return inst.chuteState === 'deployed' ? 14_000 : 38_000;
+    case 'nose':      return 68_000;
+    case 'legs':      return 36_000;
+    default:          return 42_000;
+  }
+}

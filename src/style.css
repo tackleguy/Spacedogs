@@ -135,6 +135,31 @@ button.active{border-color:var(--accent); color:var(--accent)}
 #hud-stage-btn .sub{font-size:10px; color:rgba(255,255,255,0.7); font-weight:400; letter-spacing:0.1em; margin-top:3px}
 #hud-messages{margin-top:10px; font-size:11px; color:var(--accent-2); min-height:14px}
 
+/* Landing + burn panels */
+.hud-landing{margin-top:10px; padding:8px; border-radius:8px; background:rgba(90,209,255,0.06); border:1px solid rgba(90,209,255,0.25)}
+.hud-landing .panel-h{margin:0 0 6px; color:var(--accent)}
+.land-grid{display:grid; grid-template-columns:1fr 1fr; gap:4px 8px}
+.land-grid .cell{display:flex; justify-content:space-between; align-items:baseline; padding:2px 0; font-size:12px}
+.land-grid .cell.wide{grid-column:1 / -1}
+.land-grid .k{font-size:10px; color:var(--ink-dim); letter-spacing:0.12em}
+.land-grid .v{font-variant-numeric:tabular-nums; color:var(--ink)}
+.land-grid .v.warn{color:var(--accent-2)}
+.land-grid .v.bad{color:var(--danger)}
+.land-grid .v.ok{color:var(--good)}
+.land-status{margin-top:6px; font-size:11px; color:var(--ink-dim); text-align:center; letter-spacing:0.08em}
+.land-status.ok{color:var(--good)}
+.land-status.warn{color:var(--accent-2)}
+.land-status.bad{color:var(--danger)}
+.hud-burn{margin-top:10px; padding:8px; border-radius:8px; background:rgba(255,209,102,0.07); border:1px solid rgba(255,209,102,0.28); display:grid; grid-template-columns:1fr 1fr; align-items:baseline; gap:2px 8px}
+.hud-burn .k{grid-column:1; font-size:10px; color:var(--ink-dim); letter-spacing:0.15em}
+.hud-burn .v{grid-column:2; text-align:right; color:var(--accent-2); font-variant-numeric:tabular-nums; font-size:14px}
+.hud-burn .sub{grid-column:1 / -1; font-size:10px; color:var(--ink-dim); text-align:right}
+
+/* Structural stress strip */
+.hud-stress{margin-top:6px; height:4px; border-radius:2px; background:rgba(255,255,255,0.06); overflow:hidden; display:none}
+.hud-stress.show{display:block}
+.hud-stress-fill{height:100%; width:0; background:linear-gradient(90deg,#77e4a1,#ffd166,#ff6d6d); transition:width .12s}
+
 /* Touch pads */
 #flight-touch{position:fixed; inset:auto 0 12px 0; display:flex; justify-content:space-between; padding:0 12px; z-index:8; pointer-events:none}
 .tpad{display:flex; gap:8px; pointer-events:auto}

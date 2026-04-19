@@ -7,8 +7,8 @@
 <meta http-equiv="cache-control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="pragma" content="no-cache" />
 <meta http-equiv="expires" content="0" />
-<title>Spacedogs — v0.2</title>
-<link rel="stylesheet" href="src/style.css?v=2" />
+<title>Spacedogs — v0.3</title>
+<link rel="stylesheet" href="src/style.css?v=3" />
 </head>
 <body>
   <canvas id="view"></canvas>
@@ -59,6 +59,8 @@
       <div class="cell"><span class="k">WARP</span><span class="v" id="hud-warp">1×</span></div>
     </div>
     <div id="hud-warning" class="hud-warning"></div>
+    <div id="hud-stress" class="hud-stress"><div id="hud-stress-fill" class="hud-stress-fill"></div></div>
+    <div id="hud-wind" class="hud-warning" style="color:var(--ink-dim); text-transform:none; letter-spacing:0.05em;"></div>
     <div id="sas-row" class="sas-row">
       <button data-sas="off" title="Off (0)">⊘</button>
       <button data-sas="hold" title="Hold (T)">■</button>
@@ -73,6 +75,24 @@
     <div id="hud-stage-btn">
       <div>STAGE</div>
       <div class="sub" id="hud-next-stage">—</div>
+    </div>
+
+    <div id="hud-burn" class="hud-burn hidden">
+      <div class="k">NEXT BURN</div>
+      <div class="v" id="hud-burn-t">T-—</div>
+      <div class="sub" id="hud-burn-dv">—</div>
+    </div>
+
+    <div id="hud-landing" class="hud-landing hidden">
+      <div class="panel-h">LANDING</div>
+      <div class="land-grid">
+        <div class="cell"><span class="k">RAD</span><span class="v" id="hud-rad">—</span></div>
+        <div class="cell"><span class="k">V↓</span><span class="v" id="hud-vdown">—</span></div>
+        <div class="cell"><span class="k">H-SPD</span><span class="v" id="hud-hspd">—</span></div>
+        <div class="cell"><span class="k">TILT</span><span class="v" id="hud-tilt">—</span></div>
+        <div class="cell wide"><span class="k">SUICIDE BURN @</span><span class="v" id="hud-burn-at">—</span></div>
+      </div>
+      <div id="hud-land-status" class="land-status">—</div>
     </div>
   </aside>
 
@@ -107,8 +127,11 @@
     <div class="panel-h">Maneuver</div>
     <div class="row compact">
       <button id="man-add">+ Node</button>
+      <button id="man-queue">+ Queue</button>
+      <button id="man-promote" title="Promote queued to active">↑</button>
       <button id="man-clear">Clear</button>
     </div>
+    <div id="man-which" class="hint">—</div>
     <div class="row compact">
       <span class="k">Prograde</span>
       <button id="man-prog-minus">-</button>
@@ -146,6 +169,6 @@
   <!-- Toast -->
   <div id="toast"></div>
 
-  <script type="module" src="src/main.js?v=2"></script>
+  <script type="module" src="src/main.js?v=3"></script>
 </body>
 </html>

@@ -4,7 +4,7 @@ import { Camera } from './camera.js';
 import { BuilderScene } from './builder.js';
 import { FlightScene } from './flight.js';
 import { MapScene } from './mapview.js';
-import { loadSave, persist, wipe, quickSave, quickLoad } from './save.js';
+import { loadSave, persist, wipe, quickSave, quickLoad, restoreShipState, serializeShipState } from './save.js';
 import { CONTRACTS, TECH_TREE, STARTER_CRAFT } from './data.js';
 import { evaluateContracts, nextTech, canUnlockNextTech, unlockNextTech, newMissionStats } from './progression.js';
 import { fmt } from './math.js';
@@ -22,6 +22,12 @@ class Game {
     }
     this.mission = newMissionStats();
     this.shipState = null;
+    // Restore persisted in-flight mission, if any. Active flying/landed missions
+    // survive refreshes so long transfers aren't lost to a browser close.
+    if (this.save.shipState) {
+      const s = restoreShipState(this.save.shipState);
+      if (s) this.shipState = s;
+    }
 
     this.scenes = {
       builder: new BuilderScene(this),
@@ -31,8 +37,14 @@ class Game {
     this._resize();
     window.addEventListener('resize', () => this._resize());
 
-    this.scene = this.scenes.builder;
+    // If an active mission was restored, drop straight into flight.
+    this.scene = this.shipState && this.shipState.status !== 'prelaunch'
+      ? this.scenes.flight
+      : this.scenes.builder;
     this.scene.enter();
+    if (this.shipState && this.shipState.status !== 'prelaunch') {
+      this.toast('Mission restored', 'good');
+    }
 
     // Top bar scene buttons
     document.querySelectorAll('.scene-btn').forEach(btn => {
@@ -89,10 +101,18 @@ class Game {
       this.save.funds += 1000;
       this.toast('Recovery +§1000', 'good');
     }
+    this.save.shipState = null;
     persist(this.save);
     this.shipState = null;
     this.mission = newMissionStats();
     this._renderCareer();
+  }
+
+  autosaveShip(reason) {
+    if (!this.shipState) return;
+    this.save.shipState = serializeShipState(this.shipState);
+    persist(this.save);
+    if (reason) this.toast(`Autosaved (${reason})`, null);
   }
 
   setSceneLabel(t) {

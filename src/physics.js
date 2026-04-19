@@ -4,6 +4,7 @@ import {
   vadd, vsub, vscale, vmag, vmag2, vnorm, vrot, v2,
   TAU, lerp, clamp
 } from './math.js';
+import { windAt } from './wind.js';
 
 // ---------- Atmosphere ----------
 export function atmDensity(atm, alt) {
@@ -144,13 +145,20 @@ export function flightStep(state, dt, t, bodies) {
   let aoa = 0;           // signed angle of attack
   let vRelSpd = 0;
   let vRelDir = null;
+  let windSpd = 0;
   if (primary.atm) {
-    const rho = atmDensity(primary.atm, alt);
+    const wind = windAt(primary, alt, t, state.windSeed || 0);
+    const rho = atmDensity(primary.atm, alt) * (wind.densityMul || 1);
     const omega = TAU / primary.rotPeriod;
     const tang = { x: -radUp.y, y: radUp.x };
-    const atmVel = vscale(tang, omega * r);
+    // atmVel = rotation + horizontal wind layer.
+    const atmVel = vadd(vscale(tang, omega * r), vscale(tang, wind.vTang));
     const vRel = vsub(state.vel, atmVel);
     vRelSpd = vmag(vRel);
+    windSpd = wind.vTang;
+    state.windGust = wind.gust || 0;
+    state.windShear = wind.shear || 0;
+    state.windSpd = wind.vTang;
     if (rho > 0 && vRelSpd > 1e-3) {
       vRelDir = vscale(vRel, 1 / vRelSpd);
       dynP = 0.5 * rho * vRelSpd * vRelSpd;
@@ -191,6 +199,7 @@ export function flightStep(state, dt, t, bodies) {
   state.aoa = aoa;
   state.vRelDir = vRelDir;
   state.vRelSpd = vRelSpd;
+  if (!primary.atm) { state.windSpd = 0; state.windGust = 0; state.windShear = 0; }
   state.radUp = radUp;
   state.thrustN = thrustN;
 

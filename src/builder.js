@@ -48,6 +48,7 @@ export class BuilderScene {
       if (!hasEngine)  return this.game.toast('Craft needs an engine.', 'bad');
       if (stats.fuel <= 0) return this.game.toast('No fuel on board.', 'bad');
       this.game.shipState = null; // fresh mission
+      this.game.save.shipState = null; // don't restore old mission on next load
       this.game.mission = this.game.newMission();
       this.game.switchScene('flight');
     };

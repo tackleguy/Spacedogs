@@ -1,4 +1,4 @@
-// Map view: predicted trajectory + maneuver planning + system overview.
+// Map view: predicted trajectory + maneuver chain + system overview.
 import { SYSTEM, PARTS } from './data.js';
 
 import { predictTrajectory, currentOrbit } from './trajectory.js';
@@ -10,12 +10,15 @@ import { drawBody } from './flight.js';
 export class MapScene {
   constructor(game) {
     this.game = game;
-    this.predict = null;
-    this.predictPostBurn = null;
+    this.predictBase = null;          // from "now" up to first node (or end)
+    this.predictSegs = [];            // post-node segments
     this.lastPredictAt = -1;
-    this.maneuver = null; // { dt: seconds-from-now, prograde: m/s }
     this._dragging = false;
     this._bind();
+  }
+
+  get maneuvers() {
+    return this.game.shipState ? this.game.shipState.maneuvers : [];
   }
 
   enter() {
@@ -58,19 +61,36 @@ export class MapScene {
       this.game.camera.targetZoom = 6e-4;
     };
 
-    const add = document.getElementById('man-add');
-    add.onclick = () => {
-      this.maneuver = { dt: 30, prograde: 0, radial: 0 };
+    document.getElementById('man-add').onclick = () => {
+      const m = this.maneuvers;
+      if (m.length === 0) m.push({ dt: 30, prograde: 0, radial: 0 });
+      else m[0] = { dt: 30, prograde: 0, radial: 0 };
+      this.recompute(); this._refreshInfo();
+    };
+    document.getElementById('man-queue').onclick = () => {
+      const m = this.maneuvers;
+      if (m.length === 0) this.game.toast('Add an active node first.', 'bad');
+      else if (m.length >= 2) this.game.toast('Queue already full (2 nodes max).', 'bad');
+      else {
+        m.push({ dt: Math.max(60, m[0].dt + 300), prograde: 0, radial: 0 });
+        this.recompute(); this._refreshInfo();
+      }
+    };
+    document.getElementById('man-promote').onclick = () => {
+      const m = this.maneuvers;
+      if (m.length < 2) return;
+      m.shift();
       this.recompute(); this._refreshInfo();
     };
     document.getElementById('man-clear').onclick = () => {
-      this.maneuver = null;
-      this.predictPostBurn = null;
-      this._refreshInfo();
+      this.maneuvers.length = 0;
+      this.recompute(); this._refreshInfo();
     };
+    const activeNode = () => this.maneuvers[0];
     const bump = (field, step) => {
-      if (!this.maneuver) return;
-      this.maneuver[field] += step;
+      const n = activeNode();
+      if (!n) return;
+      n[field] = (n[field] || 0) + step;
       this.recompute(); this._refreshInfo();
     };
     document.getElementById('man-prog-plus').onclick  = () => bump('prograde', +25);
@@ -78,13 +98,15 @@ export class MapScene {
     document.getElementById('man-rad-plus').onclick   = () => bump('radial',   +25);
     document.getElementById('man-rad-minus').onclick  = () => bump('radial',   -25);
     document.getElementById('man-t-plus').onclick  = () => {
-      if (!this.maneuver) return;
-      this.maneuver.dt = Math.max(1, this.maneuver.dt * 1.5);
+      const n = activeNode();
+      if (!n) return;
+      n.dt = Math.max(1, n.dt * 1.5);
       this.recompute(); this._refreshInfo();
     };
     document.getElementById('man-t-minus').onclick = () => {
-      if (!this.maneuver) return;
-      this.maneuver.dt = Math.max(1, this.maneuver.dt / 1.5);
+      const n = activeNode();
+      if (!n) return;
+      n.dt = Math.max(1, n.dt / 1.5);
       this.recompute(); this._refreshInfo();
     };
     // Target buttons
@@ -114,74 +136,76 @@ export class MapScene {
     });
   }
 
+  // Recompute trajectory chain: base from now → first node, then per-node post-burn segment.
   recompute() {
     const s = this.game.shipState;
     if (!s) return;
-    this.predict = predictTrajectory(s.pos, s.vel, s.time, SYSTEM, {
-      maxSteps: 1600, maxTime: 3600 * 24
+    const horizon = 3600 * 24;
+    this.predictBase = predictTrajectory(s.pos, s.vel, s.time, SYSTEM, {
+      maxSteps: 1600, maxTime: horizon
     });
-    // Closest-approach to target body
+    this.predictSegs = [];
+    let cursorPos = { x: s.pos.x, y: s.pos.y };
+    let cursorVel = { x: s.vel.x, y: s.vel.y };
+    let cursorTime = s.time;
+    let cumulativeDt = 0;
+    for (let idx = 0; idx < this.maneuvers.length; idx++) {
+      const n = this.maneuvers[idx];
+      const pts = idx === 0 ? this.predictBase.points : this.predictSegs[idx - 1].points;
+      // n.dt is relative to the previous node's burn time (or "now" for first).
+      const target = n.dt;
+      let lastIdx = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (pts[i].t <= target && pts[i + 1].t >= target) { lastIdx = i; break; }
+      }
+      const pt = pts[lastIdx];
+      const next = pts[lastIdx + 1] || pt;
+      const prev = pts[Math.max(0, lastIdx - 1)];
+      const segDt = (next.t - prev.t) || 1;
+      const vAt = { x: (next.x - prev.x) / segDt, y: (next.y - prev.y) / segDt };
+      const dom = SYSTEM[pt.body] || s.primary;
+      const bp = bodyPosAt(dom, cursorTime + pt.t, SYSTEM);
+      const vDir = vnorm(vAt);
+      const radOut = vnorm(vsub({ x: pt.x, y: pt.y }, bp));
+      const dvVec = vadd(vscale(vDir, n.prograde || 0), vscale(radOut, n.radial || 0));
+      const vNew = vadd(vAt, dvVec);
+      n._burnPos = { x: pt.x, y: pt.y };
+      n._burnVel = vAt;
+      n._dvVec = dvVec;
+      n._dvMag = vmag(dvVec);
+      n._burnBody = dom;
+      n._burnBodyPos = bp;
+      // Absolute burn time on ship's clock — used by flight HUD countdown.
+      n.t0 = cursorTime + pt.t;
+      // Estimated burn time using current thrust/isp.
+      const thrustNow = this._estCurrentThrust();
+      const ispNow = this._estCurrentIsp();
+      if (n._dvMag > 0 && thrustNow > 0 && ispNow > 0 && s.mass > 0) {
+        const expFrac = Math.exp(-n._dvMag / (ispNow * 9.81));
+        const mFinal = s.mass * expFrac;
+        n.burnTime = (s.mass - mFinal) * ispNow * 9.81 / thrustNow;
+      } else n.burnTime = 0;
+      // Predict the post-burn segment.
+      const seg = predictTrajectory(n._burnPos, vNew, n.t0, SYSTEM, { maxSteps: 1400, maxTime: horizon });
+      this.predictSegs.push(seg);
+      cursorPos = n._burnPos; cursorVel = vNew; cursorTime = n.t0; cumulativeDt = 0;
+    }
+
+    // Closest approach evaluated on the final trajectory (post-last-burn or base).
     this.closest = null;
     if (this.game.target) {
       const tBody = SYSTEM[this.game.target];
       if (tBody) {
+        const final = this.predictSegs.length > 0 ? this.predictSegs[this.predictSegs.length - 1] : this.predictBase;
+        const startT = this.maneuvers.length > 0 ? this.maneuvers[this.maneuvers.length - 1].t0 : s.time;
         let best = { r: Infinity };
-        for (const pt of this.predict.points) {
-          const bp = bodyPosAt(tBody, s.time + pt.t, SYSTEM);
+        for (const pt of final.points) {
+          const bp = bodyPosAt(tBody, startT + pt.t, SYSTEM);
           const d = vmag(vsub({ x: pt.x, y: pt.y }, bp));
           if (d < best.r) best = { r: d, pt, bp };
         }
         this.closest = best;
       }
-    }
-    if (this.maneuver) {
-      const target = this.maneuver.dt;
-      let lastIdx = 0;
-      for (let i = 0; i < this.predict.points.length - 1; i++) {
-        if (this.predict.points[i].t <= target && this.predict.points[i + 1].t >= target) {
-          lastIdx = i; break;
-        }
-      }
-      const pt = this.predict.points[lastIdx];
-      const next = this.predict.points[lastIdx + 1] || pt;
-      const prev = this.predict.points[Math.max(0, lastIdx - 1)];
-      const dt = (next.t - prev.t) || 1;
-      const vAt = { x: (next.x - prev.x) / dt, y: (next.y - prev.y) / dt };
-      const vDir = vnorm(vAt);
-      // Radial direction = away from primary (at that point)
-      // Determine primary body at that time
-      const dom = SYSTEM[pt.body] || s.primary;
-      const bp = bodyPosAt(dom, s.time + pt.t, SYSTEM);
-      const radOut = vnorm(vsub({ x: pt.x, y: pt.y }, bp));
-      const dvVec = vadd(vscale(vDir, this.maneuver.prograde), vscale(radOut, this.maneuver.radial));
-      const vNew = vadd(vAt, dvVec);
-      this.predictPostBurn = predictTrajectory(
-        { x: pt.x, y: pt.y }, vNew, s.time + pt.t, SYSTEM,
-        { maxSteps: 1600, maxTime: 3600 * 24 }
-      );
-      this.maneuver._burnPos = { x: pt.x, y: pt.y };
-      this.maneuver._burnVel = vAt;
-      this.maneuver._dvVec = dvVec;
-      this.maneuver._dvMag = vmag(dvVec);
-      this.maneuver._burnBody = dom;
-      this.maneuver._burnBodyPos = bp;
-      // Post-burn closest approach too
-      this.closestPB = null;
-      if (this.game.target) {
-        const tBody = SYSTEM[this.game.target];
-        if (tBody) {
-          let best = { r: Infinity };
-          for (const p of this.predictPostBurn.points) {
-            const cp = bodyPosAt(tBody, s.time + pt.t + p.t, SYSTEM);
-            const d = vmag(vsub({ x: p.x, y: p.y }, cp));
-            if (d < best.r) best = { r: d, pt: p, bp: cp };
-          }
-          this.closestPB = best;
-        }
-      }
-    } else {
-      this.predictPostBurn = null;
-      this.closestPB = null;
     }
     this.lastPredictAt = s.time;
   }
@@ -194,7 +218,6 @@ export class MapScene {
       camera.panOffset.x -= wd;
       camera.panOffset.y -= hd;
     }
-    // Recompute occasionally as ship position evolves
     const s = this.game.shipState;
     if (s && Math.abs(s.time - this.lastPredictAt) > 5) this.recompute();
   }
@@ -205,11 +228,12 @@ export class MapScene {
     if (!s) { el.innerHTML = ''; return; }
     const orb = currentOrbit(s, SYSTEM);
     let post = null;
-    if (this.predictPostBurn && this.maneuver) {
-      const body = this.maneuver._burnBody;
-      const bp = this.maneuver._burnBodyPos;
-      const vNew = vadd(this.maneuver._burnVel, this.maneuver._dvVec);
-      const elPB = orbitalElements(this.maneuver._burnPos, vNew, body.mu, bp);
+    const last = this.maneuvers[this.maneuvers.length - 1];
+    if (last && last._burnPos) {
+      const body = last._burnBody;
+      const bp = last._burnBodyPos;
+      const vNew = vadd(last._burnVel, last._dvVec);
+      const elPB = orbitalElements(last._burnPos, vNew, body.mu, bp);
       post = { apo: elPB.apo - body.radius, peri: elPB.peri - body.radius, period: elPB.period };
     }
     el.innerHTML = `
@@ -224,46 +248,40 @@ export class MapScene {
       ` : ''}
     `;
 
-    // Closest-approach info
+    // Closest-approach info (last segment)
     const closestEl = document.getElementById('closest-info');
     if (this.game.target && this.closest) {
       const target = SYSTEM[this.game.target];
-      const current = this.closest.r - target.radius;
-      let html = `Closest ${target.name}: <b>${fmt.dist(current)}</b> at T+${fmt.time(this.closest.pt.t)}`;
-      if (this.closestPB) {
-        const post = this.closestPB.r - target.radius;
-        const good = post < this.closest.r;
-        html += `<br>After burn: <b class="${good ? 'ok' : 'warn'}">${fmt.dist(post)}</b>`;
-      }
-      closestEl.innerHTML = html;
+      const d = this.closest.r - target.radius;
+      const startT = this.maneuvers.length > 0 ? this.maneuvers[this.maneuvers.length - 1].t0 - s.time : 0;
+      closestEl.innerHTML = `Closest ${target.name}: <b class="${d < target.soi ? 'ok' : 'warn'}">${fmt.dist(d)}</b> at T+${fmt.time(startT + this.closest.pt.t)}`;
     } else {
       closestEl.innerHTML = '';
     }
 
-    // Maneuver + burn-time info
-    if (this.maneuver) {
-      document.getElementById('man-prog').textContent = `${this.maneuver.prograde >= 0 ? '+' : ''}${this.maneuver.prograde} m/s`;
-      document.getElementById('man-rad').textContent  = `${this.maneuver.radial   >= 0 ? '+' : ''}${this.maneuver.radial} m/s`;
-      document.getElementById('man-t').textContent    = `T+${fmt.time(this.maneuver.dt)}`;
-      // Burn time estimate using current active-engine performance
+    // Active maneuver readout
+    const n = this.maneuvers[0];
+    if (n) {
+      document.getElementById('man-prog').textContent = `${(n.prograde||0) >= 0 ? '+' : ''}${n.prograde || 0} m/s`;
+      document.getElementById('man-rad').textContent  = `${(n.radial||0)   >= 0 ? '+' : ''}${n.radial || 0} m/s`;
+      document.getElementById('man-t').textContent    = `T+${fmt.time(n.dt)}`;
       const burnInfo = document.getElementById('man-burn-info');
-      const dvMag = this.maneuver._dvMag || 0;
-      const thrustNow = this._estCurrentThrust();
-      const ispNow = this._estCurrentIsp();
-      if (dvMag > 0 && thrustNow > 0 && ispNow > 0 && s.mass > 0) {
-        // burnTime = mass * (1 - exp(-dv/(isp*g))) * isp*g / thrust
-        const expFrac = Math.exp(-dvMag / (ispNow * 9.81));
-        const mFinal = s.mass * expFrac;
-        const burnTime = (s.mass - mFinal) * ispNow * 9.81 / thrustNow;
-        burnInfo.innerHTML = `<b>Δv ${fmt.dv(dvMag)}</b> · burn ${burnTime.toFixed(1)} s`;
-      } else {
-        burnInfo.innerHTML = `Δv ${fmt.dv(dvMag)}`;
+      const dvMag = n._dvMag || 0;
+      let html = `<b>Δv ${fmt.dv(dvMag)}</b>`;
+      if (n.burnTime > 0) html += ` · burn ${n.burnTime.toFixed(1)} s · start burn ~${fmt.time(Math.max(0, n.dt - n.burnTime/2))}`;
+      if (this.maneuvers.length > 1) {
+        const q = this.maneuvers[1];
+        html += `<br><span style="color:var(--ink-dim)">+ queued: Δv ${fmt.dv(q._dvMag || 0)} · T+${fmt.time(n.dt + q.dt)}</span>`;
       }
+      burnInfo.innerHTML = html;
+      document.getElementById('man-which').textContent =
+        this.maneuvers.length === 1 ? 'Active node' : 'Editing active · 1 queued';
     } else {
       document.getElementById('man-prog').textContent = '0 m/s';
       document.getElementById('man-rad').textContent  = '0 m/s';
       document.getElementById('man-t').textContent    = 'T+0s';
       document.getElementById('man-burn-info').innerHTML = '';
+      document.getElementById('man-which').textContent = 'No nodes planned.';
     }
   }
 
@@ -318,13 +336,11 @@ export class MapScene {
       const b = SYSTEM[id];
       const bp = bodyPosAt(b, this.game.shipState?.time || 0, SYSTEM);
       drawBody(ctx, b, bp, this.game.camera.zoom);
-      // SOI ring (faint)
       if (b.parent && b.soi && isFinite(b.soi)) {
         ctx.strokeStyle = 'rgba(255,209,102,0.18)';
         ctx.lineWidth = 1 / this.game.camera.zoom;
         ctx.beginPath(); ctx.arc(bp.x, bp.y, b.soi, 0, TAU); ctx.stroke();
       }
-      // Body label
       ctx.save();
       ctx.translate(bp.x, bp.y);
       ctx.scale(1 / this.game.camera.zoom, 1 / this.game.camera.zoom);
@@ -334,28 +350,27 @@ export class MapScene {
       ctx.restore();
     }
 
-    // Trajectory: current
-    if (this.predict) drawPath(ctx, this.predict.points, '#5ad1ff', 1.5 / this.game.camera.zoom);
-    // Post-burn trajectory
-    if (this.predictPostBurn) drawPath(ctx, this.predictPostBurn.points, '#ffd166', 1.5 / this.game.camera.zoom);
-
-    // Apo/peri markers
-    if (this.predict?.maxR?.p) {
-      drawMarker(ctx, this.predict.maxR.p, '#5ad1ff', 'Ap', this.game.camera.zoom);
-    }
-    if (this.predict?.minR?.p) {
-      drawMarker(ctx, this.predict.minR.p, '#5ad1ff', 'Pe', this.game.camera.zoom);
-    }
-    if (this.predictPostBurn?.maxR?.p) {
-      drawMarker(ctx, this.predictPostBurn.maxR.p, '#ffd166', 'Ap′', this.game.camera.zoom);
-    }
-    if (this.predictPostBurn?.minR?.p) {
-      drawMarker(ctx, this.predictPostBurn.minR.p, '#ffd166', 'Pe′', this.game.camera.zoom);
+    // Base trajectory
+    if (this.predictBase) drawPath(ctx, this.predictBase.points, '#5ad1ff', 1.5 / this.game.camera.zoom);
+    // Maneuver segments — first = yellow (primary), second = dim orange (queued)
+    const segColors = ['#ffd166', '#ff9a3a'];
+    for (let i = 0; i < this.predictSegs.length; i++) {
+      const seg = this.predictSegs[i];
+      drawPath(ctx, seg.points, segColors[i] || '#ff9a3a', (i === 0 ? 1.5 : 1.1) / this.game.camera.zoom);
     }
 
-    // SOI events
-    if (this.predict?.events) {
-      for (const ev of this.predict.events) {
+    // Apo/peri markers on base and last segment
+    if (this.predictBase?.maxR?.p) drawMarker(ctx, this.predictBase.maxR.p, '#5ad1ff', 'Ap', this.game.camera.zoom);
+    if (this.predictBase?.minR?.p) drawMarker(ctx, this.predictBase.minR.p, '#5ad1ff', 'Pe', this.game.camera.zoom);
+    const lastSeg = this.predictSegs[this.predictSegs.length - 1];
+    if (lastSeg?.maxR?.p) drawMarker(ctx, lastSeg.maxR.p, '#ffd166', "Ap'", this.game.camera.zoom);
+    if (lastSeg?.minR?.p) drawMarker(ctx, lastSeg.minR.p, '#ffd166', "Pe'", this.game.camera.zoom);
+
+    // SOI events on each segment
+    const allSegs = [this.predictBase, ...this.predictSegs].filter(Boolean);
+    for (const seg of allSegs) {
+      if (!seg.events) continue;
+      for (const ev of seg.events) {
         if (ev.type === 'soi') drawMarker(ctx, ev, '#ff9aff', `→${SYSTEM[ev.body]?.name || ev.body}`, this.game.camera.zoom);
         if (ev.type === 'impact') drawMarker(ctx, ev, '#ff6d6d', '×', this.game.camera.zoom);
       }
@@ -374,10 +389,9 @@ export class MapScene {
       ctx.setLineDash([]);
     }
 
-    // Closest-approach markers
+    // Closest-approach marker
     if (this.closest?.pt && this.closest.bp) {
       drawMarker(ctx, this.closest.pt, '#ffa24a', 'CA', this.game.camera.zoom);
-      // Line from CA point to body at that moment
       ctx.strokeStyle = 'rgba(255,162,74,0.5)';
       ctx.lineWidth = 1 / this.game.camera.zoom;
       ctx.setLineDash([6 / this.game.camera.zoom, 6 / this.game.camera.zoom]);
@@ -387,20 +401,17 @@ export class MapScene {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (this.closestPB?.pt && this.closestPB.bp) {
-      drawMarker(ctx, this.closestPB.pt, '#ffd166', "CA'", this.game.camera.zoom);
-    }
 
-    // Maneuver node with prograde + radial axes
-    if (this.maneuver?._burnPos) {
+    // Maneuver nodes
+    for (let i = 0; i < this.maneuvers.length; i++) {
+      const n = this.maneuvers[i];
+      if (!n._burnPos) continue;
       drawManeuverNode(
-        ctx,
-        this.maneuver._burnPos,
-        this.maneuver._burnVel,
-        this.maneuver._burnBodyPos,
-        this.maneuver.prograde,
-        this.maneuver.radial,
-        this.game.camera.zoom
+        ctx, n._burnPos, n._burnVel, n._burnBodyPos,
+        n.prograde || 0, n.radial || 0,
+        this.game.camera.zoom,
+        i === 0 ? '#ffd166' : '#ff9a3a',
+        i === 0 ? 'N1' : 'N2'
       );
     }
 
@@ -411,7 +422,6 @@ export class MapScene {
       ctx.beginPath();
       ctx.arc(s.pos.x, s.pos.y, 4 / this.game.camera.zoom, 0, TAU);
       ctx.fill();
-      // Velocity vector
       ctx.strokeStyle = '#77e4a1'; ctx.lineWidth = 1.5 / this.game.camera.zoom;
       const vDir = vnorm(s.vel);
       ctx.beginPath();
@@ -446,36 +456,30 @@ function drawMarker(ctx, p, color, label, zoom) {
   ctx.restore();
 }
 
-function drawManeuverNode(ctx, p, vel, bodyPos, progDv, radDv, zoom) {
+function drawManeuverNode(ctx, p, vel, bodyPos, progDv, radDv, zoom, color, label) {
   const progDir = vnorm(vel);
   const radOut = vnorm(vsub(p, bodyPos));
   ctx.save();
-  // Node hub
-  ctx.fillStyle = '#ffd166';
+  ctx.fillStyle = color;
   ctx.beginPath(); ctx.arc(p.x, p.y, 6 / zoom, 0, TAU); ctx.fill();
-  // Prograde line (yellow)
   if (progDv !== 0) {
-    ctx.strokeStyle = '#ffd166';
-    ctx.lineWidth = 2 / zoom;
+    ctx.strokeStyle = color; ctx.lineWidth = 2 / zoom;
     const len = Math.min(180, Math.abs(progDv) * 0.4) / zoom;
     const tip = vadd(p, vscale(progDir, progDv >= 0 ? len : -len));
     ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
   }
-  // Radial line (teal)
   if (radDv !== 0) {
-    ctx.strokeStyle = '#7ad0ff';
-    ctx.lineWidth = 2 / zoom;
+    ctx.strokeStyle = '#7ad0ff'; ctx.lineWidth = 2 / zoom;
     const len = Math.min(180, Math.abs(radDv) * 0.4) / zoom;
     const tip = vadd(p, vscale(radOut, radDv >= 0 ? len : -len));
     ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
   }
-  // Label
   ctx.translate(p.x, p.y);
   ctx.scale(1 / zoom, 1 / zoom);
-  ctx.fillStyle = '#ffd166';
+  ctx.fillStyle = color;
   ctx.font = '11px ui-sans-serif, system-ui, sans-serif';
   const dvMag = Math.hypot(progDv, radDv);
-  ctx.fillText(`Δv ${Math.round(dvMag)} m/s`, 10, -8);
+  ctx.fillText(`${label}  Δv ${Math.round(dvMag)} m/s`, 10, -8);
   ctx.restore();
 }
 
