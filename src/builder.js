@@ -21,12 +21,12 @@ export class BuilderScene {
     c.x = 0; c.y = 0;
     c.targetZoom = 60;
     c.update(0, true);
-    show(['builder-ui', 'stages-ui', 'career-ui']);
+    show(['builder-ui', 'stages-ui']);
     this._refreshAll();
     this.game.setSceneLabel('Hangar');
   }
   exit() {
-    hide(['builder-ui', 'stages-ui', 'career-ui']);
+    hide(['builder-ui', 'stages-ui']);
   }
 
   _bind() {

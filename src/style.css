@@ -30,8 +30,10 @@ canvas#view{position:fixed;inset:0;width:100vw;height:100vh;display:block;backgr
 }
 #topbar > *{pointer-events:auto}
 .brand{font-weight:700; letter-spacing:0.22em; font-size:13px; color:var(--ink)}
-.scene-label{font-size:12px; color:var(--ink-dim); letter-spacing:0.15em; text-transform:uppercase; margin-left:6px}
-.top-actions{margin-left:auto; display:flex; gap:6px}
+.top-actions{margin-left:auto; display:flex; gap:6px; align-items:center}
+.top-stats{display:flex; gap:10px; padding:0 10px; font-variant-numeric:tabular-nums; font-size:12px; color:var(--ink-dim)}
+.top-stats #top-funds{color:var(--accent-2)}
+.top-stats #top-science{color:var(--accent)}
 
 button{
   background:rgba(20,28,48,0.88); color:var(--ink);
@@ -116,9 +118,10 @@ button.active{border-color:var(--accent); color:var(--accent)}
 .tgt-btn.active{border-color:#ffa24a; color:#ffa24a}
 .ok{color:var(--good)}
 .warn{color:var(--accent-2)}
-.sas-row{display:flex; gap:4px; margin-top:10px}
-.sas-row button{flex:1 1 0; padding:5px 0; font-size:12px; border-radius:6px; background:rgba(8,12,22,0.6)}
+.sas-row{display:flex; gap:3px; margin-top:8px}
+.sas-row button{flex:1 1 0; padding:4px 0; font-size:12px; border-radius:5px; background:rgba(8,12,22,0.6); border-color:rgba(120,180,255,0.12)}
 .sas-row button.active{background:rgba(90,209,255,0.18); border-color:var(--accent); color:var(--accent)}
+.hud-warning{margin-top:6px; font-size:11px; color:var(--danger); min-height:0; letter-spacing:0.1em; text-transform:uppercase}
 #hud-throttle-wrap{margin-top:10px}
 .thr-label{display:flex; justify-content:space-between; font-size:10px; color:var(--ink-dim); letter-spacing:0.15em; margin-bottom:4px}
 .thr-bar{height:6px; background:rgba(255,255,255,0.08); border-radius:3px; overflow:hidden}

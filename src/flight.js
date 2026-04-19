@@ -256,7 +256,12 @@ export class FlightScene {
   fireStage() {
     const s = this.state;
     if (s.status === 'crashed') return;
-    if (s.status === 'prelaunch') s.status = 'flying';
+    if (s.status === 'prelaunch') {
+      s.status = 'flying';
+      // Ignition = full throttle. W/S adjust from there.
+      s.throttle = 1.0;
+      s.throttleTarget = 1.0;
+    }
     const sid = s.currentStage;
     let didSomething = false;
     // Activate engines/srbs in this stage
@@ -848,44 +853,22 @@ export class FlightScene {
     twr = thrustNow / (s.mass * gAcc);
     el('hud-twr').textContent  = isFinite(twr) ? twr.toFixed(2) : '—';
 
-    // Estimated remaining ΔV (uses reachable fuel for currently-active engines)
-    const reachableTanks = new Set();
-    let srbFuel = 0;
-    for (let idx = 0; idx < s.inst.length; idx++) {
-      const e = s.inst[idx];
-      if (e.attached === false || !e.active) continue;
-      const p = PARTS[e.partId];
-      if (p.kind === 'srb') srbFuel += e.fuel;
-      else if (p.kind === 'engine') {
-        for (const t of fuelGroupTanks(s.inst, idx)) reachableTanks.add(t);
-      }
-    }
-    let totalFuel = 0;
-    for (const t of reachableTanks) totalFuel += t.fuel;
-    const ispNum = this._activeEngines(s).reduce((a, e) => {
-      const p = PARTS[e.partId]; return a + p.ispVac * p.thrustVac;
-    }, 0);
-    const ispDen = this._activeEngines(s).reduce((a, e) => a + PARTS[e.partId].thrustVac, 0);
-    const ispAvg = ispDen > 0 ? ispNum / ispDen : 0;
-    const dv = (ispAvg > 0 && totalFuel + srbFuel > 0) ?
-      ispAvg * 9.81 * Math.log(s.mass / Math.max(0.01, s.mass - totalFuel - srbFuel)) : 0;
-    el('hud-dv').textContent = fmt.dv(dv);
-
     const orbit = orbitalElements(s.pos, s.vel, s.primary.mu, s.primaryPos);
     el('hud-apo').textContent  = isFinite(orbit.apo) && orbit.apo > 0 ? fmt.dist(orbit.apo - s.primary.radius) : '—';
-    el('hud-peri').textContent = isFinite(orbit.peri) && orbit.peri > 0 ? fmt.dist(orbit.peri - s.primary.radius) : '—';
     el('hud-warp').textContent = WARP_LEVELS[this.warpIdx] + '×';
     el('hud-throttle').textContent = (s.throttle * 100).toFixed(0) + '%';
     el('hud-throttle-fill').style.width = (s.throttle * 100).toFixed(1) + '%';
     el('hud-next-stage').textContent = s.currentStage < s.maxStage ? `Next: stage ${s.currentStage}` : 'No more stages';
+
+    // Consolidated warning line — only shows when something matters.
+    const warn = [];
     const aoaDeg = (s.aoa || 0) * 180 / Math.PI;
-    const aoaEl = el('hud-aoa');
-    aoaEl.textContent = s.dynP > 1 ? `${aoaDeg.toFixed(0)}°` : '—';
-    aoaEl.style.color = Math.abs(aoaDeg) > 30 && s.dynP > 5000 ? 'var(--danger)' : 'var(--ink)';
-    const heatEl = el('hud-heat');
-    const heat = s.heat || 0;
-    heatEl.textContent = heat > 10 ? `${(heat/1000).toFixed(1)}k` : '—';
-    heatEl.style.color = heat > 1200 ? 'var(--danger)' : heat > 600 ? 'var(--accent-2)' : 'var(--ink)';
+    if (s.dynP > 5000 && Math.abs(aoaDeg) > 30) warn.push(`AoA ${Math.round(aoaDeg)}°`);
+    if (s.dynP > 12_000) warn.push('MAX Q');
+    if ((s.heat || 0) > 800) warn.push(`HEAT ${((s.heat || 0) / 1000).toFixed(1)}k`);
+    if (isFinite(orbit.peri) && orbit.peri > 0 && orbit.peri - s.primary.radius < 0)
+      warn.push('PERI SUB-SURFACE');
+    el('hud-warning').textContent = warn.join(' · ');
   }
 
   _updateMissionFromState() {

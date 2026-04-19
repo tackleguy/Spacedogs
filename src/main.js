@@ -39,12 +39,14 @@ class Game {
       btn.addEventListener('click', () => this.switchScene(btn.dataset.scene));
     });
     document.getElementById('btn-save').onclick = () => this.saveNow();
-    document.getElementById('btn-reset').onclick = () => this.resetSave();
+    const missionsBtn = document.getElementById('btn-missions');
+    missionsBtn.onclick = () => this.toggleMissions();
 
     this.input.on('key', e => {
       if (e.type !== 'down') return;
       if (e.key === 'f5') this.saveNow();
       if (e.key === 'f9') this.quickLoad();
+      if (e.key === 'c')  this.toggleMissions();
     });
 
     this._renderCareer();
@@ -93,7 +95,19 @@ class Game {
     this._renderCareer();
   }
 
-  setSceneLabel(t) { document.getElementById('scene-label').textContent = t; }
+  setSceneLabel(t) {
+    // Active scene indicated by button highlight; keep method as a no-op stub for callers.
+    document.querySelectorAll('.scene-btn').forEach(b => {
+      b.classList.toggle('active', b.textContent.trim().toLowerCase() === (t || '').toLowerCase());
+    });
+  }
+
+  toggleMissions() {
+    const el = document.getElementById('career-ui');
+    if (!el) return;
+    el.classList.toggle('hidden');
+    document.getElementById('btn-missions').classList.toggle('active', !el.classList.contains('hidden'));
+  }
 
   newMission() { return newMissionStats(); }
 
@@ -189,6 +203,9 @@ class Game {
     }
     document.getElementById('funds').textContent = this.save.funds.toLocaleString();
     document.getElementById('science').textContent = this.save.science.toLocaleString();
+    // Top-bar mini display
+    document.getElementById('top-funds').textContent   = `§${this.save.funds.toLocaleString()}`;
+    document.getElementById('top-science').textContent = `${this.save.science.toLocaleString()}✺`;
   }
 
   _loop(now) {

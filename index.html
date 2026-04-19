@@ -15,14 +15,17 @@
 
   <!-- Top bar -->
   <header id="topbar">
-    <div class="brand">SPACEDOGS · v0.2</div>
-    <div class="scene-label" id="scene-label">Hangar</div>
+    <div class="brand">SPACEDOGS</div>
     <div class="top-actions">
       <button data-scene="builder" class="scene-btn">Build</button>
       <button data-scene="flight"  class="scene-btn">Launch</button>
       <button data-scene="map"     class="scene-btn">Map</button>
+      <div class="top-stats" title="Funds · Science">
+        <span id="top-funds">§0</span>
+        <span id="top-science">0✺</span>
+      </div>
+      <button id="btn-missions" title="Missions & tech (C)">Missions</button>
       <button id="btn-save" title="Save (F5)">Save</button>
-      <button id="btn-reset" title="Wipe save">Wipe</button>
     </div>
   </header>
 
@@ -52,20 +55,16 @@
       <div class="cell"><span class="k">VEL</span><span class="v" id="hud-vel">—</span></div>
       <div class="cell"><span class="k">V-SPD</span><span class="v" id="hud-vs">—</span></div>
       <div class="cell"><span class="k">APO</span><span class="v" id="hud-apo">—</span></div>
-      <div class="cell"><span class="k">PERI</span><span class="v" id="hud-peri">—</span></div>
       <div class="cell"><span class="k">TWR</span><span class="v" id="hud-twr">—</span></div>
-      <div class="cell"><span class="k">ΔV</span><span class="v" id="hud-dv">—</span></div>
       <div class="cell"><span class="k">WARP</span><span class="v" id="hud-warp">1×</span></div>
-      <div class="cell"><span class="k">AoA</span><span class="v" id="hud-aoa">—</span></div>
-      <div class="cell"><span class="k">HEAT</span><span class="v" id="hud-heat">—</span></div>
     </div>
+    <div id="hud-warning" class="hud-warning"></div>
     <div id="sas-row" class="sas-row">
-      <button data-sas="off" title="SAS off (0)">⊘</button>
-      <button data-sas="hold" title="Hold attitude (T)">■</button>
+      <button data-sas="off" title="Off (0)">⊘</button>
+      <button data-sas="hold" title="Hold (T)">■</button>
       <button data-sas="prograde" title="Prograde (1)">▲</button>
       <button data-sas="retrograde" title="Retrograde (2)">▼</button>
-      <button data-sas="radial-out" title="Radial out (3)">◎</button>
-      <button data-sas="surface" title="Surface up (5)">↑</button>
+      <button data-sas="surface" title="Up (5)">↑</button>
     </div>
     <div id="hud-throttle-wrap">
       <div class="thr-label">THROTTLE <span id="hud-throttle">0%</span></div>
@@ -75,7 +74,6 @@
       <div>STAGE</div>
       <div class="sub" id="hud-next-stage">—</div>
     </div>
-    <div id="hud-messages"></div>
   </aside>
 
   <!-- Flight on-screen controls (touch-friendly) -->
