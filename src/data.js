@@ -138,6 +138,20 @@ export const PARTS = {
     tech: 1, cost: 850,
     desc: 'Burns to completion. No throttle, no gimbal. Cheap thrust.'
   },
+  'booster-radial': {
+    id: 'booster-radial', name: 'RT-10 "Hammer" Radial', short: 'RadBoost', kind: 'srb',
+    width: 0.9, height: 2.4,
+    dryMass: 450, fuel: 3750,
+    thrustSl: 180_000, thrustVac: 197_000,
+    ispSl: 170, ispVac: 195,
+    throttleable: false, gimbal: 0,
+    burnTime: 22,
+    radial: true,               // attaches to the side of a host tank
+    nodes: { top: { x: 0, y: -1.2, type: 'radial' }, bottom: { x: 0, y: 1.2, type: 'radial' } },
+    drag: 0.2, heatTol: 1800,
+    tech: 1, cost: 450,
+    desc: 'Slim strap-on SRB. Mounts in mirrored pairs. Auto-ejects at burnout.'
+  },
   'decoupler': {
     id: 'decoupler', name: 'TR-18A Decoupler', short: 'Dec', kind: 'decoupler',
     width: 1.25, height: 0.25,
@@ -248,7 +262,7 @@ export const CONTRACTS = [
 // Levels 0–3. Player unlocks next level by spending science.
 export const TECH_TREE = [
   { level: 0, cost: 0,   name: 'Basic Rocketry', unlocks: ['pod-1','tank-s','tank-m','engine-s','engine-m','decoupler','parachute','nose'] },
-  { level: 1, cost: 25,  name: 'Heavy Launch',   unlocks: ['tank-l','booster-solid','legs'] },
+  { level: 1, cost: 25,  name: 'Heavy Launch',   unlocks: ['tank-l','booster-solid','booster-radial','legs'] },
   { level: 2, cost: 90,  name: 'Advanced Engines', unlocks: ['engine-l'] },
   { level: 3, cost: 200, name: 'Deep Space',     unlocks: [] }
 ];

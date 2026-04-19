@@ -5,10 +5,13 @@ import { PARTS } from './data.js';
 
 export function buildCraft(partSpecs) {
   const inst = [];
+  // First pass: build the central stack (non-radial parts) positioned linearly.
   for (let i = 0; i < partSpecs.length; i++) {
     const spec = partSpecs[i];
     const p = PARTS[spec.part];
     if (!p) continue;
+    const isRadial = !!(p.radial || spec.radial);
+    if (isRadial) continue;       // handled in second pass
     let localY;
     if (inst.length === 0) {
       localY = 0;
@@ -19,30 +22,74 @@ export function buildCraft(partSpecs) {
       const myTop = p.nodes.top?.y ?? -p.height / 2;
       localY = prev.localY + prevBottom - myTop;
     }
-    inst.push({
-      instId: i,
-      partId: p.id,
-      stage: spec.stage ?? 0,
-      localY,
-      fuel: p.fuel || 0,
-      fuelCap: p.fuel || 0,
-      active: false,     // engine currently firing
-      fired: false,      // stage already triggered
-      chuteState: 'packed', // packed | deploying | deployed | cut
-      chuteT: 0,
-      heat: 0,           // accumulated heat (J/kg-equivalent)
-      damaged: false,
-      broken: false
-    });
+    inst.push(newInst(i, spec, p, localY, 0, false, 0));
   }
-  // Offset everything so that the bottom of the lowest part sits at y = 0.
+  // Second pass: radial parts. Pin to the largest tank-like stack part; if none,
+  // fall back to the first stack part. localY is centered on the host; localX
+  // is half-host-width + half-booster-width on the chosen side.
+  for (let i = 0; i < partSpecs.length; i++) {
+    const spec = partSpecs[i];
+    const p = PARTS[spec.part];
+    if (!p) continue;
+    const isRadial = !!(p.radial || spec.radial);
+    if (!isRadial) continue;
+    const host = findRadialHost(inst);
+    let localY = 0, localX = 0, side = spec.side || (nextRadialSide(inst) || 1);
+    if (host) {
+      const hp = PARTS[host.partId];
+      localY = host.localY;      // center vertically with host
+      localX = side * (hp.width / 2 + p.width / 2 + 0.05);
+    }
+    inst.push(newInst(i, spec, p, localY, localX, true, side));
+  }
+  // Offset everything so that the bottom of the lowest point sits at y = 0.
   if (inst.length > 0) {
-    const last = inst[inst.length - 1];
-    const lastPart = PARTS[last.partId];
-    const bottomLocal = last.localY + (lastPart.nodes.bottom?.y ?? lastPart.height / 2);
-    for (const i of inst) i.localY -= bottomLocal;
+    let bottomLocal = -Infinity;
+    for (const ip of inst) {
+      const pp = PARTS[ip.partId];
+      const bot = ip.localY + (pp.nodes.bottom?.y ?? pp.height / 2);
+      if (bot > bottomLocal) bottomLocal = bot;
+    }
+    for (const ip of inst) ip.localY -= bottomLocal;
   }
   return inst;
+}
+
+function newInst(idx, spec, p, localY, localX, radial, side) {
+  return {
+    instId: idx,
+    partId: p.id,
+    stage: spec.stage ?? 0,
+    localY, localX,
+    radial, side,
+    fuel: p.fuel || 0,
+    fuelCap: p.fuel || 0,
+    active: false,
+    fired: false,
+    chuteState: 'packed',
+    chuteT: 0,
+    heat: 0,
+    damaged: false,
+    broken: false
+  };
+}
+
+function findRadialHost(inst) {
+  // Prefer the biggest tank in the central stack; else the first non-radial part.
+  let best = null, bestH = -1;
+  for (const i of inst) {
+    if (i.radial) continue;
+    const p = PARTS[i.partId];
+    if (p.kind === 'tank' && p.height > bestH) { best = i; bestH = p.height; }
+  }
+  if (best) return best;
+  return inst.find(i => !i.radial) || null;
+}
+
+function nextRadialSide(inst) {
+  // Alternate ±1 based on existing radial count (for auto-sided placement).
+  const count = inst.filter(i => i.radial).length;
+  return count % 2 === 0 ? 1 : -1;
 }
 
 // Walk the stack from a given engine; return tanks reachable without crossing
@@ -105,8 +152,9 @@ export function craftStats(inst) {
     const p = PARTS[i.partId];
     const m = (p.dryMass || 0) + i.fuel;
     const dy = i.localY - comY;
-    // Iyy of a uniform rod of length h: m*h^2/12; plus parallel-axis m*dy^2.
-    momentI += m * (p.height * p.height / 12 + dy * dy);
+    const dx = i.localX || 0;
+    // Iyy of a uniform rod of length h: m*h^2/12; plus parallel-axis on both axes.
+    momentI += m * (p.height * p.height / 12 + dy * dy + dx * dx);
   }
   // Weighted-average vacuum Isp for ΔV display
   let ispNum = 0, ispDen = 0;

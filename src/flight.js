@@ -39,10 +39,24 @@ export class FlightScene {
     // If the restored ship is mid-flight/landed we skip the prelaunch pad tick.
     // (prelaunch → Launch button ignites; any other status runs physics as-is.)
     this.game.camera.follow = () => {
-      const sp = vmag(this.state.vel);
+      const s = this.state;
+      const sp = vmag(s.vel);
       const lookBoost = clamp(sp / 400, 0, 1.6) * 25 / Math.max(0.01, this.game.camera.zoom);
-      const dir = vnorm(this.state.vel);
-      return vadd(this.state.pos, vscale(dir, lookBoost));
+      const dir = vnorm(s.vel);
+      const base = vadd(s.pos, vscale(dir, lookBoost));
+      // Hero framing: during the first ~20 s of flight below ~15 km, shift the
+      // camera "up" (along the local radial vector) so the ship sits in the
+      // lower third of the frame and the planet fills the bottom of the shot.
+      const alt = s.alt || 0;
+      const mt = s.missionTime || 0;
+      const heroFrac = clamp(1 - alt / 15000, 0, 1) * clamp(1 - mt / 20, 0, 1);
+      if (heroFrac > 0 && s.status !== 'landed' && s.status !== 'crashed') {
+        const upVec = vnorm(vsub(s.pos, s.primaryPos));
+        const shiftPx = 220 * heroFrac;
+        const shiftWorld = shiftPx / Math.max(0.02, this.game.camera.zoom);
+        return vadd(base, vscale(upVec, -shiftWorld));
+      }
+      return base;
     };
     this.game.camera.targetZoom = 8;
     this.game.camera.update(0, true);
@@ -164,14 +178,15 @@ export class FlightScene {
       totM += m;
     }
     state.comY = totM > 0 ? comNum / totM : 0;
-    // Moment of inertia about COM
+    // Moment of inertia about COM (includes radial offset for strap-on boosters).
     for (const i of state.inst) {
       if (i.attached === false) continue;
       const p = PARTS[i.partId];
       let m = p.dryMass || 0;
       if (p.kind === 'tank' || p.kind === 'srb') m += i.fuel;
       const dy = i.localY - state.comY;
-      momentI += m * (p.height * p.height / 12 + dy * dy);
+      const dx = i.localX || 0;
+      momentI += m * (p.height * p.height / 12 + dy * dy + dx * dx);
     }
     state.momentI = Math.max(1, momentI);
   }
@@ -276,6 +291,26 @@ export class FlightScene {
       s.throttle = 1.0;
       s.throttleTarget = 1.0;
       this.game.autosaveShip('launch');
+      // Ignition whoosh: a big dust cloud under the rocket + screen shake.
+      const upVec = vnorm(vsub(s.pos, s.primaryPos));
+      const downVec = vscale(upVec, -1);
+      const tang = { x: -upVec.y, y: upVec.x };
+      const bottom = vadd(s.pos, vscale(downVec, (s.bottomY || 0) - (s.comY || 0) - 1.5));
+      for (let k = 0; k < 40; k++) {
+        const sideSpd = (Math.random() - 0.5) * 80;
+        const outSpd = Math.random() * 30;
+        s.particles.push({
+          x: bottom.x + (Math.random() - 0.5) * 3,
+          y: bottom.y + (Math.random() - 0.5) * 1.5,
+          vx: tang.x * sideSpd + downVec.x * outSpd,
+          vy: tang.y * sideSpd + downVec.y * outSpd,
+          life: 1.2 + Math.random() * 1.6, t: 0,
+          size: 0.8 + Math.random() * 1.4,
+          color: Math.random() < 0.7 ? 'rgba(220,210,200,0.55)' : 'rgba(255,170,90,0.5)'
+        });
+      }
+      this.shake = Math.max(this.shake, 1.6);
+      this.flash('▲ LIFTOFF', 1.4);
     }
     const sid = s.currentStage;
     let didSomething = false;
@@ -296,8 +331,9 @@ export class FlightScene {
     // Decouplers in this stage — conserve momentum, spawn functional debris
     const decs = s.inst.filter(i => i.attached !== false && i.stage === sid && PARTS[i.partId].kind === 'decoupler');
     for (const dec of decs) {
-      // Parts below this decoupler (higher localY)
-      const dropped = s.inst.filter(i => i.attached !== false && i !== dec && i.localY > dec.localY + 0.001);
+      // Parts below this decoupler (higher localY). Radial strap-ons are not
+      // dropped by stack decouplers — they detach on their own burnout.
+      const dropped = s.inst.filter(i => i.attached !== false && i !== dec && !i.radial && i.localY > dec.localY + 0.001);
       if (dropped.length === 0) { dec.attached = false; continue; }
       // Masses
       const partMass = (i) => {
@@ -305,7 +341,7 @@ export class FlightScene {
         return (p.dryMass || 0) + (p.kind === 'tank' || p.kind === 'srb' ? i.fuel : 0);
       };
       const mLower = dropped.reduce((a, i) => a + partMass(i), 0) + partMass(dec);
-      const mUpper = s.inst.filter(i => i.attached !== false && i !== dec && !dropped.includes(i)).reduce((a, i) => a + partMass(i), 0);
+      const mUpper = s.inst.filter(i => i.attached !== false && i !== dec && !i.radial && !dropped.includes(i)).reduce((a, i) => a + partMass(i), 0);
       const mTotal = mLower + mUpper;
       const decData = PARTS[dec.partId];
       const sepV = decData.ejectImpulse || 8;
@@ -453,16 +489,22 @@ export class FlightScene {
 
   _physicsStep(dt) {
     const s = this.state;
-    // Auto-burn SRB fuel and mark inactive when empty
+    // Auto-burn SRB fuel and mark inactive when empty. Radial boosters queue
+    // for outward separation the moment they flame out.
+    const toDetach = [];
     for (const i of s.inst) {
       if (i.attached === false) continue;
       const p = PARTS[i.partId];
       if (p.kind === 'srb' && i.active && i.fuel > 0) {
         const flow = (p.thrustVac / (p.ispVac * 9.81));
         i.fuel = Math.max(0, i.fuel - flow * dt);
-        if (i.fuel <= 0) i.active = false;
+        if (i.fuel <= 0) {
+          i.active = false;
+          if (i.radial) toDetach.push(i);
+        }
       }
     }
+    for (const i of toDetach) this._detachRadial(s, i);
     // Per-engine liquid burn — drain from each engine's reachable tank group
     if (s.throttle > 0) {
       const atmP = s.primary.atm ? Math.exp(-Math.max(0, s.alt) / s.primary.atm.scaleH) : 0;
@@ -696,6 +738,56 @@ export class FlightScene {
         this._explosion(s.pos, 2.2);
       }
     }
+  }
+
+  _detachRadial(s, inst) {
+    // Lateral + slight outward pop: the booster flies sideways and down, the ship
+    // gets a small equal-and-opposite kick.
+    const sideWorld = vrot({ x: inst.localX || 0, y: 0 }, s.angle);
+    const mag = vmag(sideWorld);
+    const outDir = mag > 1e-3 ? vscale(sideWorld, 1 / mag) : { x: 1, y: 0 };
+    const partMass = (PARTS[inst.partId].dryMass || 0) + (inst.fuel || 0);
+    const shipMassEst = Math.max(1, s.mass - partMass);
+    const sepV = 9;
+    // Impulse split conserving momentum.
+    const dvBooster = sepV * (shipMassEst / (shipMassEst + partMass));
+    const dvShip =  -sepV * (partMass / (shipMassEst + partMass));
+    s.vel = vadd(s.vel, vscale(outDir, dvShip));
+    // Booster world origin
+    const localOffset = vrot({ x: inst.localX || 0, y: inst.localY - s.comY }, s.angle);
+    const origin = vadd(s.pos, localOffset);
+    const bVel = vadd(s.vel, vscale(outDir, dvBooster));
+    // Detach ship-side instance
+    inst.attached = false;
+    this._recomputeAggregates(s);
+    // Debris entry — render the single booster tumbling away.
+    s.stageDebris.push({
+      pos: origin,
+      vel: bVel,
+      angle: s.angle + (inst.side || 1) * 0.12,
+      angVel: (inst.side || 1) * 0.45 + (Math.random() - 0.5) * 0.2,
+      ttl: 28,
+      parts: [{ ...inst, attached: true, localX: 0 }],  // local frame reset
+      localComY: inst.localY,
+      primary: s.primary,
+      primaryPos: s.primaryPos
+    });
+    // Separation puff at the attach point
+    const puffCenter = origin;
+    for (let k = 0; k < 14; k++) {
+      const a = Math.random() * TAU;
+      const vv = 20 + Math.random() * 40;
+      s.particles.push({
+        x: puffCenter.x, y: puffCenter.y,
+        vx: s.vel.x + Math.cos(a) * vv,
+        vy: s.vel.y + Math.sin(a) * vv,
+        life: 0.5 + Math.random() * 0.5, t: 0,
+        size: 0.4 + Math.random() * 0.5,
+        color: Math.random() < 0.35 ? 'rgba(255,209,102,0.7)' : 'rgba(240,240,255,0.55)'
+      });
+    }
+    this.shake = Math.max(this.shake, 0.5);
+    this.flash('▸ STRAP-ON SEP', 0.8);
   }
 
   _partBreakFX(s, brokenInst) {
@@ -934,30 +1026,48 @@ export class FlightScene {
       for (const e of this._activeEngines(s)) {
         const p = PARTS[e.partId];
         const eyLocal = (e.localY - s.comY) + (p.height * 0.5);
-        const exAx = vrot({ x: 0, y: eyLocal }, s.angle);
+        const exLocal = e.localX || 0;
+        const exAx = vrot({ x: exLocal, y: eyLocal }, s.angle);
         const ex = s.pos.x + exAx.x;
         const ey = s.pos.y + exAx.y;
         const thrustFrac = p.kind === 'srb' ? 1 : s.throttle;
         // Under-expanded nozzle: plume spreads wider in near-vacuum
         const spread = 0.12 + (1 - atmP) * 0.38;
         const isSrb = p.kind === 'srb';
-        const n = Math.floor(thrustFrac * (p.width * 6));
+        // SRBs kick a fatter, more orange plume; liquid engines stay clean+blue.
+        const n = Math.floor(thrustFrac * (p.width * (isSrb ? 10 : 6)));
         for (let i = 0; i < n; i++) {
           const jitter = (Math.random() - 0.5) * spread;
           const dir = -s.angle + Math.PI + jitter;
           const v = (60 + Math.random() * 80) * (0.55 + thrustFrac * 0.85);
           const c = Math.random();
           const color = isSrb
-            ? (c < 0.3 ? '#fff1a8' : c < 0.85 ? '#ff8a3a' : '#5a2410')
+            ? (c < 0.20 ? '#ffffff'
+               : c < 0.45 ? '#fff1a8'
+               : c < 0.85 ? '#ff8a3a'
+               :            '#5a2410')
             : (c < 0.22 ? '#ffffff' : c < 0.65 ? '#8bc2ff' : '#ffd166');
           s.particles.push({
             x: ex + (Math.random() - 0.5) * p.width * 0.25,
             y: ey + (Math.random() - 0.5) * p.width * 0.08,
             vx: s.vel.x + Math.sin(dir) * v,
             vy: s.vel.y - Math.cos(dir) * v,
-            life: 0.35 + Math.random() * 0.45, t: 0,
+            life: (isSrb ? 0.55 : 0.35) + Math.random() * 0.5, t: 0,
             size: 0.25 + Math.random() * 0.9 * (0.6 + thrustFrac * 0.8),
             color
+          });
+        }
+        // Bright inner core glow at the nozzle
+        if (thrustFrac > 0.1) {
+          const coreDir = -s.angle + Math.PI;
+          const coreV = 25 + Math.random() * 20;
+          s.particles.push({
+            x: ex, y: ey,
+            vx: s.vel.x + Math.sin(coreDir) * coreV,
+            vy: s.vel.y - Math.cos(coreDir) * coreV,
+            life: 0.12 + Math.random() * 0.06, t: 0,
+            size: (p.width * 0.45) * (0.8 + thrustFrac * 0.4),
+            color: isSrb ? '#ffffff' : '#d9e9ff'
           });
         }
       }
@@ -1272,7 +1382,7 @@ export class FlightScene {
         const fn = PART_RENDER[dp.partId];
         if (!fn) continue;
         ctx.save();
-        ctx.translate(0, dp.localY - (d.localComY || 0));
+        ctx.translate(dp.localX || 0, dp.localY - (d.localComY || 0));
         const fuelFrac = (p.kind === 'tank' || p.kind === 'srb')
           ? (dp.fuel / Math.max(0.01, p.fuel)) : 1;
         fn(ctx, p, { fuelFrac });
@@ -1292,7 +1402,7 @@ export class FlightScene {
       const fn = PART_RENDER[i.partId];
       if (!fn) continue;
       ctx.save();
-      ctx.translate(0, i.localY - s.comY);
+      ctx.translate(i.localX || 0, i.localY - s.comY);
       const fuelFrac = (p.kind === 'tank' || p.kind === 'srb')
         ? (i.fuel / Math.max(0.01, p.fuel)) : 1;
       fn(ctx, p, { fuelFrac, deployed: i.chuteState === 'deployed' });

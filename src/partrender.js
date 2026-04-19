@@ -53,6 +53,35 @@ export const PART_RENDER = {
   'engine-m'(ctx, p, state){ drawEngine(ctx, p, state, 0.85); },
   'engine-l'(ctx, p, state){ drawEngine(ctx, p, state, 1.0); },
 
+  'booster-radial'(ctx, p, state){
+    const w = p.width, h = p.height;
+    // Body — warm metal cylinder
+    ctx.fillStyle = metalSide(ctx, w, h, '#d9c2a8','#6d5435');
+    roundedRect(ctx, -w/2, -h/2, w, h, w*0.1);
+    ctx.fill(); outline(ctx);
+    // Segmentation bands
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+    ctx.lineWidth = 0.035;
+    for (let y = -h*0.3; y < h*0.4; y += h*0.16) {
+      ctx.beginPath(); ctx.moveTo(-w/2, y); ctx.lineTo(w/2, y); ctx.stroke();
+    }
+    // Nose cone tip
+    ctx.fillStyle = '#3d3538';
+    ctx.beginPath();
+    ctx.moveTo(-w*0.45, -h*0.5);
+    ctx.lineTo(0, -h*0.65);
+    ctx.lineTo(w*0.45, -h*0.5);
+    ctx.closePath(); ctx.fill();
+    // Exhaust skirt
+    ctx.fillStyle = '#2a2022';
+    ctx.beginPath();
+    ctx.moveTo(-w*0.35, h/2);
+    ctx.lineTo(w*0.35, h/2);
+    ctx.lineTo(w*0.48, h/2 + 0.32);
+    ctx.lineTo(-w*0.48, h/2 + 0.32);
+    ctx.closePath(); ctx.fill();
+  },
+
   'booster-solid'(ctx, p, state){
     const w = p.width, h = p.height;
     ctx.fillStyle = metalSide(ctx, w, h, '#c77d5a','#6e3f2a');

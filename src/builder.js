@@ -38,6 +38,39 @@ export class BuilderScene {
       this.game.save.craft = JSON.parse(JSON.stringify(STARTER_CRAFT));
       this._refreshAll();
     };
+    document.getElementById('btn-strapon').onclick = () => {
+      const unlocked = new Set(this.game.save.unlockedParts);
+      if (!unlocked.has('booster-radial')) {
+        this.game.toast('Strap-on booster is locked. Unlock Heavy Launch.', 'bad');
+        return;
+      }
+      // Two mirrored boosters, both ignite at stage 0 and self-eject on burnout.
+      this.game.save.craft.parts.push({ part: 'booster-radial', stage: 0, radial: true, side:  1 });
+      this.game.save.craft.parts.push({ part: 'booster-radial', stage: 0, radial: true, side: -1 });
+      this._refreshAll();
+    };
+    document.getElementById('btn-hero').onclick = () => {
+      // SFS-2-style "hero" craft: core stack + radial pair.
+      const unlocked = new Set(this.game.save.unlockedParts);
+      const parts = [
+        { part: 'parachute', stage: 3 },
+        { part: 'pod-1',     stage: 4 },
+        { part: 'decoupler', stage: 2 },
+        { part: 'tank-m',    stage: 1 },
+        { part: 'engine-s',  stage: 1 },
+        { part: 'decoupler', stage: 1 },
+        { part: 'tank-l',    stage: 0 },
+        { part: 'engine-m',  stage: 0 }
+      ];
+      if (unlocked.has('booster-radial')) {
+        parts.push({ part: 'booster-radial', stage: 0, radial: true, side:  1 });
+        parts.push({ part: 'booster-radial', stage: 0, radial: true, side: -1 });
+      }
+      // Drop any parts the player hasn't unlocked yet
+      const filtered = parts.filter(s => unlocked.has(s.part));
+      this.game.save.craft = { name: 'Hero', parts: filtered };
+      this._refreshAll();
+    };
     document.getElementById('btn-launch').onclick = () => {
       const stats = craftStats(buildCraft(this.game.save.craft.parts));
       const hasEngine = this.game.save.craft.parts.some(s => {
@@ -60,11 +93,12 @@ export class BuilderScene {
       const w = this.game.vw, h = this.game.vh;
       const p = this.game.camera.screenToWorld({ x: e.x, y: e.y }, w, h);
       const inst = this._buildInst();
-      // Find the topmost part under the click
+      // Find the topmost part under the click (radial-aware)
       let hit = null;
       for (let i = inst.length - 1; i >= 0; i--) {
         const part = PARTS[inst[i].partId];
-        const cx = 0, cy = inst[i].localY - this._comY(inst);
+        const cx = inst[i].localX || 0;
+        const cy = inst[i].localY - this._comY(inst);
         if (Math.abs(p.x - cx) <= part.width / 2 && Math.abs(p.y - cy) <= part.height / 2) {
           hit = i; break;
         }
@@ -143,7 +177,13 @@ export class BuilderScene {
                     : p.kind === 'decoupler' ? 1
                     : p.kind === 'chute' ? 2
                     : 3;
-        this.game.save.craft.parts.push({ part: id, stage });
+        // Radial boosters always go on as a mirrored pair.
+        if (p.radial) {
+          this.game.save.craft.parts.push({ part: id, stage, radial: true, side:  1 });
+          this.game.save.craft.parts.push({ part: id, stage, radial: true, side: -1 });
+        } else {
+          this.game.save.craft.parts.push({ part: id, stage });
+        }
         this._refreshAll();
       };
       list.appendChild(card);
@@ -267,7 +307,7 @@ export class BuilderScene {
       const fn = PART_RENDER[i.partId];
       if (!fn) continue;
       ctx.save();
-      ctx.translate(0, i.localY - s.comY);
+      ctx.translate(i.localX || 0, i.localY - s.comY);
       fn(ctx, part, { fuelFrac: 1, deployed: false });
       ctx.restore();
     }
