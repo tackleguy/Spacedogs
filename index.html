@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#05080f" />
+<title>Spacedogs — Vertical Slice</title>
+<link rel="stylesheet" href="src/style.css" />
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <!-- Top bar -->
+  <header id="topbar">
+    <div class="brand">SPACEDOGS</div>
+    <div class="scene-label" id="scene-label">Hangar</div>
+    <div class="top-actions">
+      <button data-scene="builder" class="scene-btn">Build</button>
+      <button data-scene="flight"  class="scene-btn">Launch</button>
+      <button data-scene="map"     class="scene-btn">Map</button>
+      <button id="btn-save" title="Save (F5)">Save</button>
+      <button id="btn-reset" title="Wipe save">Wipe</button>
+    </div>
+  </header>
+
+  <!-- Builder UI -->
+  <aside id="builder-ui" class="panel hidden">
+    <div class="panel-h">Parts</div>
+    <div id="parts-list" class="parts-list"></div>
+    <div class="panel-h">Craft</div>
+    <div id="craft-stats" class="stats"></div>
+    <div class="row">
+      <button id="btn-clear">Clear</button>
+      <button id="btn-starter">Starter</button>
+      <button id="btn-launch" class="primary">Launch ▶</button>
+    </div>
+  </aside>
+
+  <aside id="stages-ui" class="panel right hidden">
+    <div class="panel-h">Stages</div>
+    <div id="stages-list" class="stages-list"></div>
+    <div class="hint">Drag parts between stages. Top is first to fire.</div>
+  </aside>
+
+  <!-- Flight HUD -->
+  <aside id="flight-hud" class="hud hidden">
+    <div class="hud-grid">
+      <div class="cell"><span class="k">ALT</span><span class="v" id="hud-alt">—</span></div>
+      <div class="cell"><span class="k">VEL</span><span class="v" id="hud-vel">—</span></div>
+      <div class="cell"><span class="k">V-SPD</span><span class="v" id="hud-vs">—</span></div>
+      <div class="cell"><span class="k">APO</span><span class="v" id="hud-apo">—</span></div>
+      <div class="cell"><span class="k">PERI</span><span class="v" id="hud-peri">—</span></div>
+      <div class="cell"><span class="k">TWR</span><span class="v" id="hud-twr">—</span></div>
+      <div class="cell"><span class="k">ΔV</span><span class="v" id="hud-dv">—</span></div>
+      <div class="cell"><span class="k">WARP</span><span class="v" id="hud-warp">1×</span></div>
+    </div>
+    <div id="hud-throttle-wrap">
+      <div class="thr-label">THROTTLE <span id="hud-throttle">0%</span></div>
+      <div class="thr-bar"><div id="hud-throttle-fill"></div></div>
+    </div>
+    <div id="hud-stage-btn">
+      <div>STAGE</div>
+      <div class="sub" id="hud-next-stage">—</div>
+    </div>
+    <div id="hud-messages"></div>
+  </aside>
+
+  <!-- Flight on-screen controls (touch-friendly) -->
+  <div id="flight-touch" class="hidden">
+    <div class="tpad left">
+      <button id="tp-left" class="tp">◀</button>
+      <button id="tp-right" class="tp">▶</button>
+    </div>
+    <div class="tpad right">
+      <button id="tp-warp-down" class="tp">«</button>
+      <button id="tp-warp-up" class="tp">»</button>
+    </div>
+  </div>
+
+  <!-- Map UI -->
+  <aside id="map-ui" class="panel hidden">
+    <div class="panel-h">Map</div>
+    <div id="map-info" class="stats"></div>
+    <div class="row">
+      <button id="btn-focus-ship">◎ Ship</button>
+      <button id="btn-focus-home">◎ Home</button>
+      <button id="btn-focus-moon">◎ Moon</button>
+    </div>
+    <div class="panel-h">Maneuver</div>
+    <div class="row compact">
+      <button id="man-add">+ Node</button>
+      <button id="man-clear">Clear</button>
+    </div>
+    <div class="row compact">
+      <span class="k">Prograde</span>
+      <button id="man-prog-minus">-</button>
+      <span id="man-prog" class="v">0 m/s</span>
+      <button id="man-prog-plus">+</button>
+    </div>
+    <div class="row compact">
+      <span class="k">Time</span>
+      <button id="man-t-minus">-</button>
+      <span id="man-t" class="v">T+0s</span>
+      <button id="man-t-plus">+</button>
+    </div>
+  </aside>
+
+  <!-- Contracts / Progression -->
+  <aside id="career-ui" class="panel right tall hidden">
+    <div class="panel-h">Contracts</div>
+    <div id="contracts-list"></div>
+    <div class="panel-h">Milestones</div>
+    <div id="milestones-list"></div>
+    <div class="panel-h">Funds / Science</div>
+    <div class="row compact">
+      <span class="k">§</span><span class="v" id="funds">0</span>
+      <span class="k">✺</span><span class="v" id="science">0</span>
+    </div>
+  </aside>
+
+  <!-- Toast -->
+  <div id="toast"></div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
