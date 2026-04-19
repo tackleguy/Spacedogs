@@ -86,8 +86,22 @@ button.active{border-color:var(--accent); color:var(--accent)}
   padding:6px 8px; font-size:12px;
 }
 .stage-row .n{color:var(--accent); font-weight:700; min-width:22px; text-align:center}
-.stage-row .items{flex:1 1 auto; color:var(--ink-dim); font-size:11px}
+.stage-row .items{flex:1 1 auto; color:var(--ink-dim); font-size:11px; min-width:0}
+.stage-row .items .parts{color:var(--ink); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.stage-row .items .dv-line{font-size:10px; margin-top:1px}
+.stage-row .items .dv-line .dv{color:var(--accent); font-variant-numeric:tabular-nums}
+.stage-row .items .dv-line .meta{color:var(--ink-dim); margin-left:6px}
 .stage-row button{padding:4px 8px; font-size:11px}
+.stage-total{margin-top:6px; padding:6px 8px; border-top:1px dashed rgba(120,180,255,0.18); display:flex; justify-content:space-between; font-size:12px}
+.stage-total .v{color:var(--accent); font-variant-numeric:tabular-nums}
+.stats .v.ok{color:var(--good)}
+.stats .v.warn{color:var(--accent-2)}
+.stats .v.bad{color:var(--danger)}
+.verdict{grid-column:1 / -1; margin-top:8px; padding:6px 8px; border-radius:8px; font-size:11px; line-height:1.5}
+.verdict.ok{background:rgba(119,228,161,0.08); border:1px solid rgba(119,228,161,0.3); color:var(--good)}
+.verdict.warn{background:rgba(255,209,102,0.08); border:1px solid rgba(255,209,102,0.3); color:var(--accent-2)}
+.verdict.bad{background:rgba(255,109,109,0.08); border:1px solid rgba(255,109,109,0.3); color:var(--danger)}
+.verdict .bad{color:var(--danger)} .verdict .warn{color:var(--accent-2)}
 
 /* HUD */
 .hud{
@@ -99,6 +113,12 @@ button.active{border-color:var(--accent); color:var(--accent)}
 .hud .cell{display:flex; flex-direction:column; padding:4px 0}
 .hud .k{font-size:10px; color:var(--ink-dim); letter-spacing:0.15em}
 .hud .v{font-size:14px; color:var(--ink); font-variant-numeric:tabular-nums}
+.tgt-btn.active{border-color:#ffa24a; color:#ffa24a}
+.ok{color:var(--good)}
+.warn{color:var(--accent-2)}
+.sas-row{display:flex; gap:4px; margin-top:10px}
+.sas-row button{flex:1 1 0; padding:5px 0; font-size:12px; border-radius:6px; background:rgba(8,12,22,0.6)}
+.sas-row button.active{background:rgba(90,209,255,0.18); border-color:var(--accent); color:var(--accent)}
 #hud-throttle-wrap{margin-top:10px}
 .thr-label{display:flex; justify-content:space-between; font-size:10px; color:var(--ink-dim); letter-spacing:0.15em; margin-bottom:4px}
 .thr-bar{height:6px; background:rgba(255,255,255,0.08); border-radius:3px; overflow:hidden}

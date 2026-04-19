@@ -152,6 +152,9 @@ export class BuilderScene {
   _renderStages() {
     const el = document.getElementById('stages-list');
     el.innerHTML = '';
+    const inst = this._buildInst();
+    const dvs = stageDeltaV(inst);
+    const dvByStage = new Map(dvs.stages.map(s => [s.stage, s]));
     const stages = {};
     this.game.save.craft.parts.forEach((s, idx) => {
       const k = s.stage ?? 0;
@@ -162,8 +165,13 @@ export class BuilderScene {
       const row = document.createElement('div');
       row.className = 'stage-row';
       const n = document.createElement('span'); n.className = 'n'; n.textContent = sid; row.appendChild(n);
+      const dv = dvByStage.get(sid);
       const items = document.createElement('span'); items.className = 'items';
-      items.textContent = stages[sid].map(s => PARTS[s.part]?.name || s.part).join(' · ');
+      const partList = stages[sid].map(s => PARTS[s.part]?.short || PARTS[s.part]?.name?.split(' ')[0] || s.part).join('·');
+      const dvLine = dv && dv.dv > 0
+        ? `<span class="dv">${Math.round(dv.dv)} m/s</span> <span class="meta">TWR ${dv.twrSurf.toFixed(2)} · ${fmt.time(dv.burnTime)}</span>`
+        : `<span class="meta">${dv && dv.engines === 0 ? 'no engine' : 'no burn'}</span>`;
+      items.innerHTML = `<div class="parts">${partList}</div><div class="dv-line">${dvLine}</div>`;
       row.appendChild(items);
       const up = document.createElement('button'); up.textContent = '−'; up.title = 'lower stage #';
       up.onclick = () => {
@@ -178,6 +186,11 @@ export class BuilderScene {
       row.appendChild(up); row.appendChild(dn);
       el.appendChild(row);
     }
+    // Total
+    const tot = document.createElement('div');
+    tot.className = 'stage-total';
+    tot.innerHTML = `<span class="k">Total ΔV</span><span class="v">${fmt.dv(dvs.total)}</span>`;
+    el.appendChild(tot);
   }
 
   _renderStats() {
@@ -187,16 +200,46 @@ export class BuilderScene {
     const dvs = stageDeltaV(inst);
     const surfG = 9.81;
     const twrSL = s.thrustSl / Math.max(1, s.totalMass * surfG);
+    // Verdict: aggregate readiness check
+    const verdict = this._verdict(s, dvs);
     el.innerHTML = `
       <span class="k">Mass</span><span class="v">${fmt.mass(s.totalMass)}</span>
       <span class="k">Fuel</span><span class="v">${fmt.mass(s.fuel)}</span>
       <span class="k">Thrust SL</span><span class="v">${fmt.force(s.thrustSl)}</span>
-      <span class="k">TWR</span><span class="v">${twrSL.toFixed(2)}</span>
+      <span class="k">TWR(SL)</span><span class="v ${twrSL < 1.1 ? 'warn' : twrSL > 2.5 ? 'warn' : 'ok'}">${twrSL.toFixed(2)}</span>
       <span class="k">Isp(vac)</span><span class="v">${s.ispVac.toFixed(0)} s</span>
-      <span class="k">Total ΔV</span><span class="v">${fmt.dv(dvs.total)}</span>
+      <span class="k">Total ΔV</span><span class="v ${dvs.total >= 3300 ? 'ok' : 'warn'}">${fmt.dv(dvs.total)}</span>
       <span class="k">Stages</span><span class="v">${dvs.stages.length}</span>
       <span class="k">Parts</span><span class="v">${this.game.save.craft.parts.length}</span>
     `;
+    const v = document.createElement('div');
+    v.className = 'verdict ' + verdict.class;
+    v.innerHTML = verdict.html;
+    el.appendChild(v);
+  }
+
+  _verdict(s, dvs) {
+    const issues = [];
+    const surfG = 9.81;
+    const twr = s.thrustSl / Math.max(1, s.totalMass * surfG);
+    const hasCommand = this.game.save.craft.parts.some(sp => PARTS[sp.part]?.kind === 'command');
+    const hasEngine = this.game.save.craft.parts.some(sp => {
+      const k = PARTS[sp.part]?.kind; return k === 'engine' || k === 'srb';
+    });
+    const hasChute = this.game.save.craft.parts.some(sp => PARTS[sp.part]?.kind === 'chute');
+    if (!hasCommand) issues.push({ m: 'No command pod', sev: 'bad' });
+    if (!hasEngine) issues.push({ m: 'No engine', sev: 'bad' });
+    if (twr < 1.05) issues.push({ m: `TWR ${twr.toFixed(2)} — won't lift off`, sev: 'bad' });
+    else if (twr < 1.25) issues.push({ m: `TWR ${twr.toFixed(2)} — sluggish ascent`, sev: 'warn' });
+    else if (twr > 2.5) issues.push({ m: `TWR ${twr.toFixed(2)} — gravity loss + max-Q risk`, sev: 'warn' });
+    if (dvs.total < 1500) issues.push({ m: `${Math.round(dvs.total)} ΔV — suborbital only`, sev: 'warn' });
+    else if (dvs.total < 3300) issues.push({ m: `${Math.round(dvs.total)} ΔV — won't make orbit`, sev: 'warn' });
+    if (!hasChute) issues.push({ m: 'No parachute — no recovery', sev: 'warn' });
+    if (issues.length === 0) {
+      return { class: 'ok', html: `✓ Ready for launch` };
+    }
+    const cls = issues.some(i => i.sev === 'bad') ? 'bad' : 'warn';
+    return { class: cls, html: issues.map(i => `<span class="${i.sev}">• ${i.m}</span>`).join('<br>') };
   }
 
   update(dt) {}

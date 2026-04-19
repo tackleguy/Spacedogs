@@ -19,6 +19,10 @@ Open the URL in a browser. No build step.
 | A / D / ← → | rotate left / right (Shift = fine) |
 | Q / E       | fine rotate |
 | Space       | fire next stage |
+| T / 0       | SAS hold / off |
+| 1 / 2       | SAS prograde / retrograde |
+| 3 / 4       | SAS radial out / radial in |
+| 5           | SAS surface (up) |
 | , .         | time warp − / + |
 | M           | map view |
 | B           | hangar (recovers + resets if landed/crashed) |
@@ -26,40 +30,73 @@ Open the URL in a browser. No build step.
 
 Mouse wheel zooms; drag pans the map.
 
-## Implemented (vertical slice)
+## Implemented (vertical slice → upgraded)
 
-- Builder (VAB): part palette, stack assembly, click-to-add, click-to-cycle stage, shift-click delete, COM marker, live craft stats (mass, ΔV, TWR, Isp).
-- Parts: pod, 3 tanks, 3 liquid engines, SRB, decoupler, parachute, landing legs, nose cone — data-driven.
-- Tech tree (4 tiers) with science-gated unlocks.
-- Flight scene: gravity, exponential atmosphere + drag, thrust/Isp interpolation between SL/Vac, fuel pool for liquids, per-SRB onboard fuel, decouplers, deployable parachutes, landing legs.
-- Symplectic-Euler integrator with substeps; physics is stable through orbit + reentry.
-- Time warp (1× → 100,000×) with safety clamps for atmosphere + active burn.
-- Map view: patched-conic forward-integrated trajectory, apo/peri markers, SOI events, body labels, SOI rings, current orbit summary.
-- Maneuver node (prograde only): adjustable Δv and time-of-burn, post-burn trajectory predictor.
-- Contracts (7) auto-evaluated from mission stats; funds + science rewards.
-- Save / autosave / wipe via localStorage.
+**Builder / Hangar**
+- Part palette with thumbnails, tech-gated unlocks.
+- Per-stage ΔV / TWR / burn time computed with real crossfeed (decoupler-separated tank groups).
+- Launch-readiness verdict: flags missing pods/engines/chutes, low TWR, low ΔV.
+- COM marker, craft stats summary.
+
+**Parts**
+- Per-tank fuel mass (no more global pool). Engines draw only from tanks in their own attached segment; drops mid-mission cost you fuel.
+- SRBs burn onboard fuel independently; liquid engines flame out when their group is dry.
+- Gimbal capacity, reaction-wheel torque on pods, heat tolerances per part.
+
+**Flight model**
+- Symplectic-Euler integrator, dominant-body gravity, exponential atmosphere.
+- Angle-of-attack-aware drag (nose-on ≈ 1×, broadside ≈ 3×).
+- Aerodynamic weathervaning torque — tilted rockets in dense atmosphere pitch back toward velocity.
+- Torque-based rotation: command torque (reaction wheels) + engine-gimbal torque + aero torque → angular acceleration = τ / I.
+- SAS hold modes: hold, prograde, retrograde, radial+, radial−, surface — PD controller against peak torque.
+- Reentry heating: heat accumulates from q·v (scaled by AoA), dissipates passively; pod heatshield reduces inflow; parts that exceed heatTol burn up (dramatic if the pod goes).
+- Plume visuals react to throttle and atmosphere (narrow at sea level, flared in vacuum), SRBs orange, LF blue/white/yellow.
+- Plasma trail during hot reentry.
+
+**Ground & landing**
+- Procedural multi-octave noise terrain per body (Kerbin gentle, Mun rugged, Minmus flat w/ peaks).
+- Terrain ring renders at close range — you can see where you're landing.
+- Contact detection uses the rotated bottom point + terrain elevation at that longitude.
+- Landing evaluates vertical speed, horizontal skid, and tilt — legs raise the envelope; too steep a tilt = tipped crash.
+
+**Stage separation**
+- Decouplers now conserve momentum: upper + lower push apart with physical impulse.
+- Dropped segment becomes a debris craft with its own gravity, drag, and tumble — it falls away believably (and visibly).
+
+**Map**
+- Patched-conic forward-integrated prediction (RK4, adaptive dt), apo/peri markers, SOI transitions, SOI rings, body labels.
+- Target lock (None / Mun / Minmus) with closest-approach marker on both current and post-burn trajectories.
+- Maneuver node on prograde **and** radial axes, with Δv magnitude + estimated burn time using current thrust / Isp.
+- Post-burn apo/peri preview.
+
+**Presentation**
+- Altitude-driven sky color (daytime sky at surface → starfield in space).
+- Camera look-ahead tuned by current speed; tighter zoom near the surface.
+- Richer explosion (fireball + smoke), heavier shake at high q.
+- Stage-separation puff FX.
+
+**Career**
+- 7 contracts auto-evaluated from mission stats, reward funds + science.
+- 4-tier tech tree with science-gated part unlocks.
+- Save / autosave / quickload / wipe via localStorage.
 - Recovery loop: land → hangar awards funds + resets mission.
 
-## Known stubs / shortcuts (clean seams left in code)
+## Known stubs / shortcuts
 
-- Fuel is a single shared pool across all liquid tanks, not per-tank cross-feed graphs.
-- Per-stage ΔV uses a single-pool simulation; cosmetically right, conservatively low for true asparagus stagings.
-- No per-part collision; ground contact uses COM distance to body center.
-- No reaction-wheel torque physics; rotation is direct angular-rate input (SFS-style).
-- No reentry heating damage — only `MAX Q` warning + camera shake.
-- One maneuver node, prograde only (no normal / radial / multi-node chain).
-- No interplanetary system: Mun and Minmus orbit Kerbin; no Sun yet.
-- No radial part attachment, no symmetry, no fairings, no plane parts.
-- Stage debris is decorative; doesn't physically interact.
-- Touch UI present but only rotation pads + warp — throttle / stage on-screen could be richer.
-- Trajectory prediction integrates ≤12 game-hours; long warps may outrun it (it auto-recomputes every 5s of game time).
+- 2D in-plane only. No normal maneuver axis (doesn't exist in 2D).
+- Atmospheric heating is a single-craft scalar with per-part failure thresholds; not a full surface-flux map.
+- No per-part structural failure beyond heat (e.g., overpressure, high-g snapping).
+- Maneuver: single node, no multi-node chain.
+- No planes, fairings, radial/symmetry, resource mining.
+- Map trajectory prediction integrates ≤ 24 game-hours; very-long orbits may outrun it (auto-recomputes every 5 s of game time).
+- No wind or weather beyond uniform exponential atmosphere.
+- Terrain detail renders in a local arc around the ship, not the full body (intentional — cheap and clean).
 
 ## Next-best milestone
 
-**Mun mission loop polish.** The bones exist — predict already shows SOI entry. To make the loop sing:
-
-1. Per-stage ΔV that respects stage fuel separation (tank_groups divided by decouplers).
-2. "Hold prograde / retrograde" SAS toggle so the player can warp through a transfer burn.
-3. Maneuver-node Δv along normal/radial axes.
-4. Persist `shipState` so Map → time-warp → return to flight is fully nondestructive across sessions.
-5. Visual polish on landing — terrain noise on Mun + rover-camera-style closeup at touchdown.
+1. **Wind + variable atmosphere** — let local atmosphere density have random perturbations so ascents aren't always identical.
+2. **Structural g-tolerance** — oversteering in dense air costs you a part.
+3. **Multi-maneuver node chain** for circularization + transfer + capture planning.
+4. **Better landing UX** — retrograde hold + a descending-rate ladder + radar-altitude HUD element.
+5. **Persist ship state across sessions** so Mun transfers survive a browser close.
+6. **Proper solar system** with Kerbin orbiting a star; unlocks interplanetary design constraints.

@@ -125,7 +125,7 @@ export function flightStep(state, dt, t, bodies) {
   // Gravity
   const gAcc = vscale(radUp, -primary.mu / (r * r));
 
-  // Thrust
+  // Thrust (along heading; engine gimbal is handled separately by the caller)
   const heading = { x: Math.sin(state.angle), y: -Math.cos(state.angle) };
   let thrustN = 0;
   if (state.activeEngines && state.activeEngines.length > 0) {
@@ -138,42 +138,41 @@ export function flightStep(state, dt, t, bodies) {
   }
   const thrustAcc = vscale(heading, thrustN / Math.max(1e-3, state.mass));
 
-  // Drag (inside atmosphere)
+  // ---- Atmospheric aerodynamics with angle-of-attack ----
   let dragAcc = { x: 0, y: 0 };
   let dynP = 0;
+  let aoa = 0;           // signed angle of attack
+  let vRelSpd = 0;
+  let vRelDir = null;
   if (primary.atm) {
     const rho = atmDensity(primary.atm, alt);
-    if (rho > 0) {
-      const omega = TAU / primary.rotPeriod;
-      // Tangent direction: perpendicular to radUp (counter-clockwise for positive omega).
-      const tang = { x: -radUp.y, y: radUp.x };
-      const atmVel = vscale(tang, omega * r);
-      const vRel = vsub(state.vel, atmVel);
-      const vMag = vmag(vRel);
-      if (vMag > 1e-3) {
-        dynP = 0.5 * rho * vMag * vMag;
-        const dragF = dynP * state.dragArea;
-        const vHat = vscale(vRel, 1 / vMag);
-        dragAcc = vscale(vHat, -dragF / state.mass);
-      }
+    const omega = TAU / primary.rotPeriod;
+    const tang = { x: -radUp.y, y: radUp.x };
+    const atmVel = vscale(tang, omega * r);
+    const vRel = vsub(state.vel, atmVel);
+    vRelSpd = vmag(vRel);
+    if (rho > 0 && vRelSpd > 1e-3) {
+      vRelDir = vscale(vRel, 1 / vRelSpd);
+      dynP = 0.5 * rho * vRelSpd * vRelSpd;
+      // Angle between heading and vRel (vRel pointing away from ship = "wind from front")
+      // If ship is flying prograde, vRel direction ≈ heading → cos(aoa)=1, sin(aoa)=0.
+      const cosA = heading.x * vRelDir.x + heading.y * vRelDir.y;
+      const sinA = heading.x * vRelDir.y - heading.y * vRelDir.x;
+      aoa = Math.atan2(sinA, cosA);
+      // Drag scales from 1× (prograde) to ~3× (sideways). Feels aerodynamic without killing ascent.
+      const aoaFactor = 1 + 2 * Math.sin(aoa) * Math.sin(aoa);
+      const dragF = dynP * state.dragArea * aoaFactor;
+      dragAcc = vscale(vRelDir, -dragF / state.mass);
     }
   }
 
-  // Parachute drag (if deployed)
+  // Parachute drag — always retrograde, scales with deployedDrag * dynP
   let chuteAcc = { x: 0, y: 0 };
-  if (primary.atm && state.chuteDragArea && state.chuteDragArea > 0) {
+  if (primary.atm && state.chuteDragArea && state.chuteDragArea > 0 && vRelDir) {
     const rho = atmDensity(primary.atm, alt);
-    if (rho > 0) {
-      const omega = TAU / primary.rotPeriod;
-      const tang = { x: -radUp.y, y: radUp.x };
-      const atmVel = vscale(tang, omega * r);
-      const vRel = vsub(state.vel, atmVel);
-      const vMag = vmag(vRel);
-      if (vMag > 1e-3) {
-        const dragF = 0.5 * rho * vMag * vMag * state.chuteDragArea;
-        const vHat = vscale(vRel, 1 / vMag);
-        chuteAcc = vscale(vHat, -dragF / state.mass);
-      }
+    if (rho > 0 && vRelSpd > 1e-3) {
+      const dragF = 0.5 * rho * vRelSpd * vRelSpd * state.chuteDragArea;
+      chuteAcc = vscale(vRelDir, -dragF / state.mass);
     }
   }
 
@@ -189,6 +188,11 @@ export function flightStep(state, dt, t, bodies) {
   state.primaryPos = primaryPos;
   state.r = r;
   state.dynP = dynP;
+  state.aoa = aoa;
+  state.vRelDir = vRelDir;
+  state.vRelSpd = vRelSpd;
+  state.radUp = radUp;
+  state.thrustN = thrustN;
 
   return state;
 }
